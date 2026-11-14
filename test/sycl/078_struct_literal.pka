@@ -1,0 +1,61 @@
+
+// Struct literal test: Type { field = value, ... } and Type { ... }
+// (returned, assigned, nested, passed as an argument, fields out of order,
+// a field left out)
+
+type vec2 = struct {
+	x: f32,
+	y: f32,
+};
+
+type segment = struct {
+	a: vec2,
+	b: vec2,
+	id: i32,
+};
+
+fn v2_make(x: f32, y: f32) vec2 = {
+	return vec2 { x = x, y = y };
+};
+
+fn v2_dot(p: vec2, q: vec2) f32 = {
+	return p.x * q.x + p.y * q.y;
+};
+
+// Fields listed in the opposite order of the declaration
+fn v2_swapped(p: vec2) vec2 = {
+	return vec2 { y = p.x, x = p.y };
+};
+
+fn seg_span(s: segment) f32 = {
+	return (s.b.x - s.a.x) + (s.b.y - s.a.y) + (s.id: f32);
+};
+
+// 7 * p.x + 44 when p.y == 2
+fn lit_eval(p: vec2) f32 = {
+	let v = p.x;
+	let q: vec2 = vec2 { x = 3.0f32, y = v };
+	let zero = vec2 { ... };
+	let partial = vec2 { x = 5.0f32 };
+	let s = segment {
+		a = vec2 { x = 1.0f32, y = v },
+		b = v2_swapped(p),
+		id = 7i32,
+	};
+	zero = vec2 { x = zero.x + 1.0f32, y = zero.y + v };
+	return v2_dot(p, q) + v2_dot(v2_swapped(q), vec2 { x = 1.0f32, y = 10.0f32 })
+		+ zero.x + zero.y + partial.x + partial.y + seg_span(s);
+};
+
+#[kernel] fn struct_literals(
+	idx: sycl::id1,
+	#[global] #[read] input: *[*]f32,
+	#[global] #[write] output: *[*]f32,
+	N: size
+) void = {
+	let i = idx[0];
+	if (i < N) {
+		let p = v2_make(input[i], 2.0f32);
+		output[i] = lit_eval(vec2 { x = p.x, y = p.y });
+	};
+};

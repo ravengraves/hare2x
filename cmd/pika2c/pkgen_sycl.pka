@@ -1293,6 +1293,80 @@ fn sycl_emit_strings_call(g: *codegen, func: *tnode) bool = {
 	return true;
 };
 
+// Struct literal: Type { field = value, ... } or Type { ... } (zero fill).
+// C++ aggregate initialization is positional, so the values are emitted in the
+// struct's declaration order whatever order the literal lists them in. A field
+// the literal leaves out is value-initialized ({}), which is the zero the C
+// backend's designated initializer gives it.
+fn sycl_emit_struct_lit(g: *codegen, n: *tnode) void = {
+	let type_ptr = dict_get_bref(&g.types, n.ref);
+	if (type_ptr == 0) {
+		sycl_err(g, n.ref, "unknown struct type in literal");
+	};
+	let struct_ty = sycl_resolve_type(g, type_ptr: uintptr: *tnode);
+	if (struct_ty.kind != N_T_STRUCT) {
+		sycl_err(g, n.ref, "struct literal requires struct type");
+	};
+	check_struct_lit_nonnullable_ptr_fields(g, n);
+
+	// Positional emission would silently drop a misspelled field, so every
+	// name in the literal must be a field of the type (struct_lit_find_field
+	// matches children by name; here it searches the type's field list).
+	let lit_field_opt = t_first(n);
+	for (lit_field_opt != null) {
+		let lit_field: *tnode = unwrap(lit_field_opt);
+		if (struct_lit_find_field(struct_ty, lit_field.ref, g.t.src) == null) {
+			sycl_err(g, lit_field.ref, "unknown field in struct literal");
+		};
+		lit_field_opt = lit_field.next;
+	};
+
+	sycl_emit_type(g, t_new_ref(g.t, N_T_ALIAS, n.ref));
+	e_c(&g.em, '{');
+	if ((n.flags & F_VARIADIC) == 0) {
+		let el = el_start(&g.em);
+		let field_opt = t_first(struct_ty);
+		for (field_opt != null) {
+			let field: *tnode = unwrap(field_opt);
+			el_sep(&el);
+			match (struct_lit_find_field(n, field.ref, g.t.src)) {
+			case let lit_value: *tnode =>
+				let val = t_first_nn(lit_value);
+				let field_ty_opt = t_first(field);
+				let scalar = false;
+				match (field_ty_opt) {
+				case let field_ty: *tnode =>
+					sycl_check_expr_match(g, field_ty_opt, val);
+					scalar = sycl_resolve_type(g, field_ty).kind == N_T_PRIM;
+				case null => void;
+				};
+				// Braces reject narrowing, and C++ promotes u8/u16/i8/i16
+				// arithmetic to int: convert scalars explicitly, as an
+				// assignment to the field would.
+				if (scalar && val.kind != N_CAST) {
+					e_c(&g.em, '(');
+					sycl_emit_type(g, unwrap(field_ty_opt));
+					emit_s(&g.em, ")(");
+					sycl_expr_expected(g, val, field_ty_opt);
+					e_c(&g.em, ')');
+				} else {
+					sycl_expr_expected(g, val, field_ty_opt);
+				};
+			case null =>
+				emit_s(&g.em, "{}");
+			};
+			field_opt = field.next;
+		};
+	};
+	e_c(&g.em, '}');
+};
+
+// Source position for an error about a node that has no token of its own.
+fn sycl_node_ref(n: *tnode) bref = {
+	if (!bref_is_empty(n.ref)) { return n.ref; };
+	return node_ref_first(n);
+};
+
 // ============================================================================
 // Expression Generation
 // ============================================================================
@@ -1361,6 +1435,12 @@ fn sycl_expr_impl(g: *codegen, n: *tnode) void = {
 			elem_opt = elem.next;
 		};
 		e_c(&g.em, '}');
+		return;
+	};
+
+	// Struct literals
+	if (k == N_STRUCT_LIT) {
+		sycl_emit_struct_lit(g, n);
 		return;
 	};
 
@@ -1777,8 +1857,9 @@ fn sycl_expr_impl(g: *codegen, n: *tnode) void = {
 		return;
 	};
 
-	// Unsupported
-	emit_s(&g.em, "/* unsupported expr */");
+	// Unsupported: fail the transpile. Emitting a placeholder comment here
+	// produced C++ that could still compile (for example `return ;`).
+	sycl_err(g, sycl_node_ref(n), "unsupported expression in SYCL");
 };
 
 fn sycl_stmt(g: *codegen, n: *tnode) void = {
@@ -2035,6 +2116,12 @@ fn sycl_stmt(g: *codegen, n: *tnode) void = {
 	// Expression statement
 	if (k == N_EXPR_STMT) {
 		let stmt_expr = t_first_nn(n);
+		// `void;` and `case null => void;` do nothing
+		if (stmt_expr.kind == N_T_PRIM && bref_match(stmt_expr.ref, "void", g.t.src)) {
+			emit_s(&g.em, "(void)0");
+			e_stmt_end(&g.em);
+			return;
+		};
 		if (stmt_expr.kind == N_ASSERT) {
 			let stmt_assert_cond = t_first_nn(stmt_expr);
 			emit_s(&g.em, "if");
