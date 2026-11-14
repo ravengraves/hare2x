@@ -395,22 +395,26 @@ fn slice_elem_register(g: *codegen, elem: *tnode) void = {
 	slice_elem_len += 1;
 };
 
+// The scan pushes every child of a node, so the stack must hold the widest statement list (generated straight-line
+// functions have more than 10,000 statements); 4096 entries aborted on them.
+def SLICE_SCAN_STACK_SIZE: size = 1048576;
+let slice_scan_stack: [1048576]uintptr = [0...];
+
 fn collect_slice_elems(g: *codegen, root: *tnode) void = {
-	let stack: [4096]uintptr = [0...];
 	let top: size = 0;
-	stack[top] = root: uintptr;
+	slice_scan_stack[top] = root: uintptr;
 	top += 1;
 	for (top > 0) {
 		top -= 1;
-		let node: *tnode = stack[top]: *tnode;
+		let node: *tnode = slice_scan_stack[top]: *tnode;
 		if (node.kind == N_T_SLICE) {
 			let elem_opt = t_first(node);
 			if (elem_opt != null) { slice_elem_register(g, unwrap(elem_opt)); };
 		};
 		let child = t_first(node);
 		for (child != null) {
-			if (top >= 4096) { abort("tree too deep (slice scan overflow)"); };
-			stack[top] = unwrap(child): uintptr;
+			if (top >= SLICE_SCAN_STACK_SIZE) { abort("tree too deep (slice scan overflow)"); };
+			slice_scan_stack[top] = unwrap(child): uintptr;
 			top += 1;
 			child = unwrap(child).next;
 		};
