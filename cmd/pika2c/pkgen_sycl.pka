@@ -1862,106 +1862,146 @@ fn sycl_expr_impl(g: *codegen, n: *tnode) void = {
 	sycl_err(g, sycl_node_ref(n), "unsupported expression in SYCL");
 };
 
+// Variable declaration. A for-loop init clause is the same declaration
+// without the statement terminator.
+fn sycl_let(g: *codegen, n: *tnode, with_semicolon: bool) void = {
+	let child = t_first(n);
+	let ty: nullable *tnode = null;
+	let init: nullable *tnode = null;
+	match (child) {
+	case let c: *tnode =>
+		if (is_type_kind(c.kind)) {
+			ty = c;
+			init = c.next;
+		} else {
+			init = c;
+		};
+	case null => void;
+	};
+
+	// Register variable for type checking
+	if (ty != null) {
+		vars_register(g, n.ref, unwrap(ty): uintptr: u64);
+	} else if (init != null) {
+		let inferred = get_expr_type(g, unwrap(init));
+		if (inferred != null) {
+			vars_register(g, n.ref, unwrap(inferred): uintptr: u64);
+		} else {
+			vars_register(g, n.ref, 0);
+		};
+	} else {
+		vars_register(g, n.ref, 0);
+	};
+
+	if (ty == null && init != null && expr_is_void_literal(unwrap(init), g.t.src)) {
+		sycl_err(g, n.ref, "cannot declare variable of type void");
+	};
+
+	if (ty != null) {
+		sycl_emit_var_decl(g, unwrap(ty), n.ref);
+	} else {
+		ef1_b(&g.em, "auto %", n.ref);
+	};
+	if (init != null) {
+		if (ty != null) {
+			let check_ty: *tnode = unwrap(ty);
+			let init_nn: *tnode = unwrap(init);
+			if (check_ty.kind == N_T_PTR && (check_ty.flags & F_NULLABLE) == 0) {
+				if (init_nn.kind == N_NULL) {
+					sycl_err(g, init_nn.ref, "cannot assign null to non-nullable pointer");
+				};
+				let init_ty = get_expr_type(g, init_nn);
+				match (init_ty) {
+				case let it: *tnode =>
+					if (it.kind == N_T_PTR && (it.flags & F_NULLABLE) != 0) {
+						sycl_err(g, init_nn.ref, "cannot assign nullable pointer to non-nullable");
+					};
+				case null => void;
+				};
+			};
+			if (!(check_ty.kind == N_T_ARR && init_nn.kind == N_ARR_LIT)) {
+				sycl_check_expr_match(g, ty, init_nn);
+			};
+		};
+		emit_s(&g.em, " = ");
+		sycl_expr_expected(g, unwrap(init), ty);
+	};
+	if (with_semicolon) { e_stmt_end(&g.em); };
+};
+
+// True when target is an element of a slice (bounds-checked access).
+fn sycl_is_slice_index(g: *codegen, target: *tnode) bool = {
+	if (target.kind != N_IDX) { return false; };
+	let is_slice = false;
+	match (get_expr_type(g, t_first_nn(target))) {
+	case let arr_ty: *tnode =>
+		is_slice = sycl_type_is_slice(g, arr_ty) || sycl_type_is_ptr_to_slice(g, arr_ty);
+	case null => void;
+	};
+	return is_slice;
+};
+
+// Assignment, as a statement or as a for-loop clause.
+fn sycl_asgn(g: *codegen, n: *tnode, with_semicolon: bool) void = {
+	let target = t_first_nn(n);
+	let val = t_next_nn(target);
+	let expected = sycl_expected_from_target(g, target);
+	if (expected != null) {
+		let typ = unwrap(expected);
+		if (typ.kind == N_T_PTR && (typ.flags & F_NULLABLE) == 0) {
+			if (val.kind == N_NULL) {
+				sycl_err(g, val.ref, "cannot assign null to non-nullable pointer");
+			};
+			let val_ty = get_expr_type(g, val);
+			match (val_ty) {
+			case let vt: *tnode =>
+				if (vt.kind == N_T_PTR && (vt.flags & F_NULLABLE) != 0) {
+					sycl_err(g, val.ref, "cannot assign nullable pointer to non-nullable");
+				};
+			case null => void;
+			};
+		};
+		sycl_check_expr_match(g, expected, val);
+	};
+	if (!with_semicolon) {
+		// A bounds-checked slice store is a block of statements.
+		if (sycl_is_slice_index(g, target)) {
+			sycl_err(g, sycl_node_ref(target), "slice element assignment is not supported in a for clause");
+		};
+	} else if (sycl_emit_slice_assign(g, target, val, expected, n.ival: u16)) {
+		return;
+	};
+
+	sycl_expr(g, target);
+	sycl_emit_asgn_op(g, n.ival: u16);
+	sycl_expr_expected(g, val, expected);
+	if (with_semicolon) { e_stmt_end(&g.em); };
+};
+
+// One clause of for (init; cond; after): a declaration, an assignment
+// or an expression.
+fn sycl_for_clause(g: *codegen, n: *tnode) void = {
+	if (n.kind == N_LET) {
+		sycl_let(g, n, false);
+	} else if (n.kind == N_ASGN) {
+		sycl_asgn(g, n, false);
+	} else {
+		sycl_expr(g, n);
+	};
+};
+
 fn sycl_stmt(g: *codegen, n: *tnode) void = {
 	let k = n.kind;
 
 	// Let/variable declaration
 	if (k == N_LET) {
-		let child = t_first(n);
-		let ty: nullable *tnode = null;
-		let init: nullable *tnode = null;
-		match (child) {
-		case let c: *tnode =>
-			if (is_type_kind(c.kind)) {
-				ty = c;
-				init = c.next;
-			} else {
-				init = c;
-			};
-		case null => void;
-		};
-
-		// Register variable for type checking
-		if (ty != null) {
-			vars_register(g, n.ref, unwrap(ty): uintptr: u64);
-		} else if (init != null) {
-			let inferred = get_expr_type(g, unwrap(init));
-			if (inferred != null) {
-				vars_register(g, n.ref, unwrap(inferred): uintptr: u64);
-			} else {
-				vars_register(g, n.ref, 0);
-			};
-		} else {
-			vars_register(g, n.ref, 0);
-		};
-
-		if (ty == null && init != null && expr_is_void_literal(unwrap(init), g.t.src)) {
-			sycl_err(g, n.ref, "cannot declare variable of type void");
-		};
-
-		if (ty != null) {
-			sycl_emit_var_decl(g, unwrap(ty), n.ref);
-		} else {
-			ef1_b(&g.em, "auto %", n.ref);
-		};
-		if (init != null) {
-			if (ty != null) {
-				let check_ty: *tnode = unwrap(ty);
-				let init_nn: *tnode = unwrap(init);
-				if (check_ty.kind == N_T_PTR && (check_ty.flags & F_NULLABLE) == 0) {
-					if (init_nn.kind == N_NULL) {
-						sycl_err(g, init_nn.ref, "cannot assign null to non-nullable pointer");
-					};
-					let init_ty = get_expr_type(g, init_nn);
-					match (init_ty) {
-					case let it: *tnode =>
-						if (it.kind == N_T_PTR && (it.flags & F_NULLABLE) != 0) {
-							sycl_err(g, init_nn.ref, "cannot assign nullable pointer to non-nullable");
-						};
-					case null => void;
-					};
-				};
-				if (!(check_ty.kind == N_T_ARR && init_nn.kind == N_ARR_LIT)) {
-					sycl_check_expr_match(g, ty, init_nn);
-				};
-			};
-			emit_s(&g.em, " = ");
-			sycl_expr_expected(g, unwrap(init), ty);
-		};
-		e_stmt_end(&g.em);
+		sycl_let(g, n, true);
 		return;
 	};
 
 	// Assignment
 	if (k == N_ASGN) {
-		let target = t_first_nn(n);
-		let val = t_next_nn(target);
-		let expected = sycl_expected_from_target(g, target);
-		if (expected != null) {
-			let typ = unwrap(expected);
-			if (typ.kind == N_T_PTR && (typ.flags & F_NULLABLE) == 0) {
-				if (val.kind == N_NULL) {
-					sycl_err(g, val.ref, "cannot assign null to non-nullable pointer");
-				};
-				let val_ty = get_expr_type(g, val);
-				match (val_ty) {
-				case let vt: *tnode =>
-					if (vt.kind == N_T_PTR && (vt.flags & F_NULLABLE) != 0) {
-						sycl_err(g, val.ref, "cannot assign nullable pointer to non-nullable");
-					};
-				case null => void;
-				};
-			};
-			sycl_check_expr_match(g, expected, val);
-		};
-		if (sycl_emit_slice_assign(g, target, val, expected, n.ival: u16)) {
-			return;
-		};
-
-		sycl_expr(g, target);
-		sycl_emit_asgn_op(g, n.ival: u16);
-		sycl_expr_expected(g, val, expected);
-		e_stmt_end(&g.em);
+		sycl_asgn(g, n, true);
 		return;
 	};
 
@@ -2002,35 +2042,39 @@ fn sycl_stmt(g: *codegen, n: *tnode) void = {
 
 	// For loop
 	if (k == N_FOR) {
-		let init_opt = t_first(n);
+		let init_opt: nullable *tnode = null;
 		let cond_opt: nullable *tnode = null;
 		let after_opt: nullable *tnode = null;
-		let body_opt: nullable *tnode = null;
+		let part_opt = t_first(n);
 
-		// Determine loop structure by counting children
-		// Structure 1: for (cond) { body } -> 2 children (cond, body)
-		// Structure 2: for (init; cond; after) { body } -> 4 children
-		if (init_opt != null) {
-			cond_opt = unwrap(init_opt).next;
-			if (cond_opt != null) {
-				after_opt = unwrap(cond_opt).next;
-				if (after_opt != null) {
-					body_opt = unwrap(after_opt).next;
-				} else {
-					// Only 2 children: init is actually the condition, cond is body
-					body_opt = cond_opt;
-					cond_opt = init_opt;
-					init_opt = null;
-				};
+		// for (cond) { body } is flagged F_NULLABLE by the parser. Otherwise
+		// n.ival says which of init, cond and after are present (cond and
+		// after may be empty); the children follow in that order, body last.
+		if ((n.flags & F_NULLABLE) != 0) {
+			cond_opt = part_opt;
+			if (part_opt != null) { part_opt = unwrap(part_opt).next; };
+		} else {
+			if ((n.ival & FOR_PART_INIT) != 0 && part_opt != null) {
+				init_opt = part_opt;
+				part_opt = unwrap(part_opt).next;
+			};
+			if ((n.ival & FOR_PART_COND) != 0 && part_opt != null) {
+				cond_opt = part_opt;
+				part_opt = unwrap(part_opt).next;
+			};
+			if ((n.ival & FOR_PART_AFTER) != 0 && part_opt != null) {
+				after_opt = part_opt;
+				part_opt = unwrap(part_opt).next;
 			};
 		};
+		let body_opt = part_opt;
 
 		emit_s(&g.em, "for");
 		emit_s(&g.em, " (");
 
 		// Init part
 		if (init_opt != null) {
-			sycl_expr(g, unwrap(init_opt));
+			sycl_for_clause(g, unwrap(init_opt));
 		};
 		emit_s(&g.em, "; ");
 
@@ -2042,7 +2086,7 @@ fn sycl_stmt(g: *codegen, n: *tnode) void = {
 
 		// After part
 		if (after_opt != null) {
-			sycl_expr(g, unwrap(after_opt));
+			sycl_for_clause(g, unwrap(after_opt));
 		};
 
 		e_c(&g.em, ')');
