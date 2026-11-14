@@ -3642,15 +3642,19 @@ fn sycl_emit_global_const(g: *codegen, name: bref, ty: *tnode, init: *tnode) voi
 	e_nl(&g.em);
 };
 
+// Module-level constants, in source order: `const NAME: T = value;` and
+// `def NAME[: T] = value;`. The C backend turns a def into a #define; here
+// it is a typed constant like a const global, so device functions and
+// kernels can use it.
 fn sycl_emit_globals(g: *codegen, unit: *tnode) void = {
 	let decl_opt = t_first(unit);
 	for (decl_opt != null) {
 		let decl = unwrap(decl_opt);
-		if (decl.kind != N_GLOBAL) {
+		if (decl.kind != N_GLOBAL && decl.kind != N_DEF) {
 			decl_opt = decl.next;
 			continue;
 		};
-		if ((decl.flags & F_MUTABLE) != 0) {
+		if (decl.kind == N_GLOBAL && (decl.flags & F_MUTABLE) != 0) {
 			sycl_err(g, decl.ref, "mutable globals are not supported in SYCL");
 			decl_opt = decl.next;
 			continue;
@@ -3672,7 +3676,15 @@ fn sycl_emit_globals(g: *codegen, unit: *tnode) void = {
 		case let inferred: *tnode =>
 			sycl_emit_global_const(g, decl.ref, inferred, init_expr);
 		case null =>
-			sycl_err(g, decl.ref, "global requires explicit type in SYCL");
+			if (decl.kind == N_DEF) {
+				// e.g. `def N = 16;`: the initializer alone fixes the type
+				ef1_b(&g.em, "static const auto % = ", decl.ref);
+				sycl_expr(g, init_expr);
+				e_stmt_end(&g.em);
+				e_nl(&g.em);
+			} else {
+				sycl_err(g, decl.ref, "global requires explicit type in SYCL");
+			};
 		};
 		decl_opt = decl.next;
 	};
