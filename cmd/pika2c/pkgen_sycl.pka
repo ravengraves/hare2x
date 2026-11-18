@@ -2060,22 +2060,31 @@ fn sycl_stmt(g: *codegen, n: *tnode) void = {
 		return;
 	};
 
-	// If statement
+	// If statement. The parser chains `else if`: the else part of an N_IF
+	// is either a block or the next N_IF, whose children are a condition
+	// and blocks and must not be emitted as the statements of a block.
 	if (k == N_IF) {
-		emit_s(&g.em, "if");
-		emit_s(&g.em, " (");
-		let cond = t_first_nn(n);
-		sycl_expr(g, cond);
-		e_c(&g.em, ')');
-		e_sp(&g.em);
-		let then_block = t_next_nn(cond);
-		sycl_block(g, then_block);
-		let else_opt = then_block.next;
-		if (else_opt != null) {
+		let if_node: *tnode = n;
+		for (true) {
+			emit_s(&g.em, "if");
+			emit_s(&g.em, " (");
+			let cond = t_first_nn(if_node);
+			sycl_expr(g, cond);
+			e_c(&g.em, ')');
+			e_sp(&g.em);
+			let then_block = t_next_nn(cond);
+			sycl_block(g, then_block);
+			let else_opt = then_block.next;
+			if (else_opt == null) { break; };
+			let else_node: *tnode = unwrap(else_opt);
 			e_sp(&g.em);
 			emit_s(&g.em, "else");
 			e_sp(&g.em);
-			sycl_block(g, unwrap(else_opt));
+			if (else_node.kind != N_IF) {
+				sycl_block(g, else_node);
+				break;
+			};
+			if_node = else_node;
 		};
 		e_nl(&g.em);
 		return;
@@ -2240,9 +2249,13 @@ fn sycl_stmt(g: *codegen, n: *tnode) void = {
 		return;
 	};
 
-	// Unsupported
-	emit_s(&g.em, "/* unsupported stmt */;");
-	e_nl(&g.em);
+	// Unsupported: fail the transpile. A placeholder comment here left the
+	// statement out of C++ that still compiled.
+	if (k == N_SWITCH) {
+		sycl_err(g, sycl_node_ref(n),
+			"switch statements are not supported in SYCL; use if / else if");
+	};
+	sycl_err(g, sycl_node_ref(n), "unsupported statement in SYCL");
 };
 
 fn sycl_block(g: *codegen, n: *tnode) void = {
