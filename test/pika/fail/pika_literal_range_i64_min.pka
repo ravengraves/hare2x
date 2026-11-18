@@ -1,0 +1,10 @@
+// EXPECT: 5:10: error: integer literal 9223372036854775808i64 does not fit in i64 (range -9223372036854775808 to 9223372036854775807); for the minimum value write -9223372036854775807i64 - 1i64
+// One past the largest i64; the value used to wrap to a negative number.
+
+fn lowest() i64 = {
+	return -9223372036854775808i64;
+};
+
+export fn main() void = {
+	assert(lowest() < 0i64);
+};

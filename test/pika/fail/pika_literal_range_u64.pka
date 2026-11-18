@@ -1,0 +1,7 @@
+// EXPECT: 5:15: error: integer literal 18446744073709551616u64 does not fit in u64 (range 0 to 18446744073709551615)
+// 2^64 used to wrap to 0.
+
+export fn main() void = {
+	let x: u64 = 18446744073709551616u64;
+	assert(x == 0u64);
+};

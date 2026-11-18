@@ -1,0 +1,42 @@
+// pika_run_literal_limits.pka - the largest and smallest value of every
+// integer type can be written; fail/pika_literal_range_* cover what cannot
+
+def I8_MIN: i8 = -127i8 - 1i8;
+def I16_MIN: i16 = -32767i16 - 1i16;
+def I32_MIN: i32 = -2147483647i32 - 1i32;
+def I64_MIN: i64 = -9223372036854775807i64 - 1i64;
+
+fn widen(x: i32) i64 = {
+	return x: i64;
+};
+
+export fn main() void = {
+	let a: i8 = 127i8;
+	let b: u8 = 255u8;
+	let c: i16 = 32767i16;
+	let d: u16 = 65535u16;
+	let e: i32 = 2147483647i32;
+	let f: u32 = 4294967295u32;
+	let g: i64 = 9223372036854775807i64;
+	let h: u64 = 18446744073709551615u64;
+	let i: size = 18446744073709551615z;
+
+	assert(a: i32 + I8_MIN: i32 == -1i32);
+	assert(b: i32 == 0xffi32);
+	assert(c: i32 + I16_MIN: i32 == -1i32);
+	assert(d: i32 == 0xffffi32);
+	assert(widen(e) + widen(I32_MIN) == -1i64);
+	assert(widen(I32_MIN) == -2147483648i64);
+	assert(f == 0xffff_ffffu32);
+	assert(g > 0i64);
+	assert(I64_MIN < 0i64);
+	assert(h == 0xffff_ffff_ffff_ffffu64);
+	assert(h != 0u64);
+	assert(i != 0z);
+
+	// Other bases, at the limit of the type
+	assert(0x7fi8 == a);
+	assert(0b1111_1111u8 == b);
+	assert(0o177777u16 == d);
+	assert(0x7fff_ffffi32 == e);
+};

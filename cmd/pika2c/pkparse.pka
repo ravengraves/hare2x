@@ -364,6 +364,173 @@ fn num_suffix_tok_end(r: bref, src: *[*]u8, out_len: *size) u16 = {
 	return 0;
 };
 
+// --- Parsing: Integer literal range ---
+// A typed literal (`300u8`, `2147483648i32`) used to be parsed into a cast
+// of its value, and every backend emitted the cast: the C compiler then
+// truncated the constant, at best with a warning. The value of a literal has
+// to fit the type its suffix names.
+
+// Value of an integer literal (without suffix) as two 32-bit halves.
+// Returns false when it needs more than 64 bits. Working in halves keeps
+// every intermediate below 2^37, so the result is also exact when pika2c
+// itself runs as JavaScript, where numbers are doubles.
+fn int_lit_halves(r: bref, src: *[*]u8, hi_out: *u64, lo_out: *u64) bool = {
+	let start = 0z;
+	let base: u64 = 10;
+	if (r.length >= 2 && src[r.pos] == '0') {
+		let prefix_c = src[r.pos + 1];
+		if (prefix_c == 'x' || prefix_c == 'X') {
+			base = 16;
+			start = 2;
+		} else if (prefix_c == 'o' || prefix_c == 'O') {
+			base = 8;
+			start = 2;
+		} else if (prefix_c == 'b' || prefix_c == 'B') {
+			base = 2;
+			start = 2;
+		};
+	};
+	let half: u64 = 4294967296;
+	let hi: u64 = 0;
+	let lo: u64 = 0;
+	for (let i = start; i < r.length; i += 1) {
+		let c = src[r.pos + i];
+		let digit: u64 = 0;
+		if (c >= '0' && c <= '9') {
+			digit = (c - '0'): u64;
+		} else if (c >= 'a' && c <= 'f') {
+			digit = (c - 'a' + 10): u64;
+		} else if (c >= 'A' && c <= 'F') {
+			digit = (c - 'A' + 10): u64;
+		} else if (c == '_') {
+			continue;
+		} else {
+			break;
+		};
+		lo = lo * base + digit;
+		hi = hi * base + lo / half;
+		lo = lo % half;
+		if (hi >= half) { return false; };
+	};
+	*hi_out = hi;
+	*lo_out = lo;
+	return true;
+};
+
+// Largest value of the integer type a literal suffix names, as halves.
+// Returns false for a suffix that is not an integer type. size, int and
+// uint are platform-sized; 64 bits is the widest they are on any target.
+fn int_suffix_max(tok: u16, hi_out: *u64, lo_out: *u64) bool = {
+	if (tok == TK_U8) { *hi_out = 0; *lo_out = 255; return true; };
+	if (tok == TK_I8) { *hi_out = 0; *lo_out = 127; return true; };
+	if (tok == TK_U16) { *hi_out = 0; *lo_out = 65535; return true; };
+	if (tok == TK_I16) { *hi_out = 0; *lo_out = 32767; return true; };
+	if (tok == TK_U32) { *hi_out = 0; *lo_out = 4294967295; return true; };
+	if (tok == TK_I32) { *hi_out = 0; *lo_out = 2147483647; return true; };
+	if (tok == TK_U64 || tok == TK_SIZE || tok == TK_PRIM_UINT) {
+		*hi_out = 4294967295;
+		*lo_out = 4294967295;
+		return true;
+	};
+	if (tok == TK_I64 || tok == TK_PRIM_INT) {
+		*hi_out = 2147483647;
+		*lo_out = 4294967295;
+		return true;
+	};
+	return false;
+};
+
+fn int_suffix_name(tok: u16) str = {
+	if (tok == TK_U8) { return "u8"; };
+	if (tok == TK_I8) { return "i8"; };
+	if (tok == TK_U16) { return "u16"; };
+	if (tok == TK_I16) { return "i16"; };
+	if (tok == TK_U32) { return "u32"; };
+	if (tok == TK_I32) { return "i32"; };
+	if (tok == TK_U64) { return "u64"; };
+	if (tok == TK_I64) { return "i64"; };
+	if (tok == TK_SIZE) { return "size"; };
+	if (tok == TK_PRIM_UINT) { return "uint"; };
+	return "int";
+};
+
+fn int_suffix_range(tok: u16) str = {
+	if (tok == TK_U8) { return "0 to 255"; };
+	if (tok == TK_I8) { return "-128 to 127"; };
+	if (tok == TK_U16) { return "0 to 65535"; };
+	if (tok == TK_I16) { return "-32768 to 32767"; };
+	if (tok == TK_U32) { return "0 to 4294967295"; };
+	if (tok == TK_I32) { return "-2147483648 to 2147483647"; };
+	if (tok == TK_U64 || tok == TK_SIZE || tok == TK_PRIM_UINT) {
+		return "0 to 18446744073709551615";
+	};
+	return "-9223372036854775808 to 9223372036854775807";
+};
+
+// How to write the minimum of a signed type: its magnitude is one more than
+// the maximum, so it cannot be written as a literal with a minus sign.
+fn int_suffix_min_spelling(tok: u16) str = {
+	if (tok == TK_I8) { return "-127i8 - 1i8"; };
+	if (tok == TK_I16) { return "-32767i16 - 1i16"; };
+	if (tok == TK_I32) { return "-2147483647i32 - 1i32"; };
+	if (tok == TK_I64) { return "-9223372036854775807i64 - 1i64"; };
+	if (tok == TK_PRIM_INT) { return "-9223372036854775807i - 1i"; };
+	return "";
+};
+
+let int_lit_msg: [384]u8 = [0...];
+
+// tok_ref is the literal as written, lit_ref the same without its suffix.
+fn check_int_lit_range(p: *parser, tok_ref: bref, lit_ref: bref, suf_tok: u16) void = {
+	let hi: u64 = 0;
+	let lo: u64 = 0;
+	let fits64 = int_lit_halves(lit_ref, p.t.src, &hi, &lo);
+	let max_hi: u64 = 0;
+	let max_lo: u64 = 0;
+	let typed = int_suffix_max(suf_tok, &max_hi, &max_lo);
+	if (!typed) {
+		// No integer suffix: the backends give the literal the type its
+		// context needs, and none of them is wider than 64 bits.
+		if (!fits64) {
+			err_bref(tok_ref, p.t.src, p.t.src_len,
+				"integer literal does not fit in 64 bits (the largest integer type is u64, range 0 to 18446744073709551615)");
+		};
+		return;
+	};
+	if (fits64 && (hi < max_hi || (hi == max_hi && lo <= max_lo))) { return; };
+
+	let sb = strbuf { data = (&int_lit_msg[0]): *[*]u8, length = 0, cap = 384 };
+	sb_s(&sb, "integer literal ");
+	if (tok_ref.length <= 48) {
+		sb_bref(&sb, tok_ref, p.t.src);
+	} else {
+		sb_bref(&sb, bref_new(tok_ref.pos, 48), p.t.src);
+		sb_s(&sb, "...");
+	};
+	sb_s(&sb, " does not fit in ");
+	sb_s(&sb, int_suffix_name(suf_tok));
+	sb_s(&sb, " (range ");
+	sb_s(&sb, int_suffix_range(suf_tok));
+	sb_char(&sb, ')');
+	// One past the maximum of a signed type is the magnitude of its minimum
+	let half: u64 = 4294967296;
+	let min_hi = max_hi;
+	let min_lo = max_lo + 1;
+	if (min_lo == half) {
+		min_hi += 1;
+		min_lo = 0;
+	};
+	let is_signed = suf_tok == TK_I8 || suf_tok == TK_I16 || suf_tok == TK_I32 ||
+		suf_tok == TK_I64 || suf_tok == TK_PRIM_INT;
+	if (is_signed && fits64 && hi == min_hi && lo == min_lo) {
+		sb_s(&sb, "; for the minimum value write ");
+		sb_s(&sb, int_suffix_min_spelling(suf_tok));
+		sb_s(&sb, " (a literal is checked before unary minus is applied)");
+	};
+	err_bref(tok_ref, p.t.src, p.t.src_len,
+		strings::fromutf8_unsafe(sb.data[0..sb.length]));
+};
+
 fn p_cast(p: *parser) *tnode = {
 	let expr: *tnode = p_unary(p);
 	for (m_peek_is(&p.c, TK_COLON)) {
@@ -649,6 +816,7 @@ fn p_primary(p: *parser) *tnode = {
 		if (suf_len > 0) {
 			lit_ref = bref { pos = tok_nn.ref.pos, length = tok_nn.ref.length - suf_len };
 		};
+		check_int_lit_range(p, tok_nn.ref, lit_ref, suf_tok);
 		lit = t_new_ref_int(p.t, N_INT, lit_ref, parse_int_base(lit_ref, p.t.src).val);
 		if (suf_tok != 0) {
 			ty = type_prim_dummy(p.t, suf_tok);
