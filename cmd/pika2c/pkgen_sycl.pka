@@ -1367,6 +1367,17 @@ fn sycl_node_ref(n: *tnode) bref = {
 	return node_ref_first(n);
 };
 
+// Base of a postfix operator ([], ., ->). A cast is emitted as `(T)(x)` and
+// a unary operator as `-(x)`; C++ applies a postfix operator before either,
+// so `(p: *[*]f32)[i]` came out as `(float*)(p)[i]`, which indexes p and
+// casts the element. Everything else sycl_expr emits is already delimited.
+fn sycl_postfix_base(g: *codegen, n: *tnode) void = {
+	let wrap = n.kind == N_CAST || n.kind == N_UN;
+	if (wrap) { e_c(&g.em, '('); };
+	sycl_expr(g, n);
+	if (wrap) { e_c(&g.em, ')'); };
+};
+
 // ============================================================================
 // Expression Generation
 // ============================================================================
@@ -1698,7 +1709,7 @@ fn sycl_expr_impl(g: *codegen, n: *tnode) void = {
 			};
 		case null => void;
 		};
-		sycl_expr(g, arr);
+		sycl_postfix_base(g, arr);
 		e_c(&g.em, '[');
 		sycl_expr(g, idx);
 		e_c(&g.em, ']');
@@ -1758,11 +1769,14 @@ fn sycl_expr_impl(g: *codegen, n: *tnode) void = {
 			};
 			if (depth > 0) {
 				if (depth > 1) {
+					// The dereferences are unary operators like the base
 					e_c(&g.em, '(');
 					for (let i: i64 = 1; i < depth; i += 1) { e_c(&g.em, '*'); };
+					sycl_expr(g, base);
+					e_c(&g.em, ')');
+				} else {
+					sycl_postfix_base(g, base);
 				};
-				sycl_expr(g, base);
-				if (depth > 1) { e_c(&g.em, ')'); };
 				ef1_b(&g.em, "->%", n.ref);
 				return;
 			};
@@ -1770,7 +1784,7 @@ fn sycl_expr_impl(g: *codegen, n: *tnode) void = {
 		};
 
 		// Regular field access
-		sycl_expr(g, base);
+		sycl_postfix_base(g, base);
 		e_c(&g.em, '.');
 		e_bref(&g.em, n.ref);
 		return;

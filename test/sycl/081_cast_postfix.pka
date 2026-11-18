@@ -1,0 +1,46 @@
+
+// Postfix operators on a cast or a dereference: the operand of [], . and ->
+// is the whole cast, not the expression inside it
+
+type pair = struct {
+	lo: u32,
+	hi: u32,
+};
+
+// q points at one element of an array; index from there
+fn at(q: *u32, i: size) u32 = {
+	return (q: *[*]u32)[i];
+};
+
+// Field of the first element
+fn first_hi(ps: *[*]pair) u32 = {
+	return (ps: *pair).hi;
+};
+
+fn deref_lo(p: *pair) u32 = {
+	return (*p).lo;
+};
+
+fn store(q: *u32, i: size, v: u32) void = {
+	(q: *[*]u32)[i] = v;
+};
+
+// 6 * v + 3
+fn postfix_eval(v: u32) u32 = {
+	let w: [4]u32 = [v, 0u32, 0u32, 0u32];
+	store(&w[1], 2z, v + 3u32);
+	let pr = pair { lo = v * 2u32, hi = v * 3u32 };
+	return at(&w[1], 2z) + first_hi((&pr): *[*]pair) + deref_lo(&pr);
+};
+
+#[kernel] fn cast_postfix(
+	idx: sycl::id1,
+	#[global] #[read] input: *[*]u32,
+	#[global] #[write] output: *[*]u32,
+	N: size
+) void = {
+	let i = idx[0];
+	if (i < N) {
+		output[i] = postfix_eval(input[i]);
+	};
+};
