@@ -800,6 +800,17 @@ fn sycl_emit_error_args(g: *codegen, pos: size) void = {
 	ef2_i(&g.em, ", %, %", lc.line: i64, lc.col: i64);
 };
 
+// Source position a failed runtime check of an index or a slice reports.
+// The parser builds N_IDX and N_SLICE without a token, so their own ref is
+// empty: every such failure was reported as line 1, column 1. Take the
+// first token of the expression instead, or the statement being generated
+// when it has none.
+fn sycl_check_pos(n: *tnode) size = {
+	let r = sycl_node_ref(n);
+	if (bref_is_empty(r)) { r = sycl_cur_ref; };
+	return r.pos;
+};
+
 fn sycl_emit_slice_field(g: *codegen, slice_expr: *tnode, is_ptr: bool, field: str) void = {
 	e_c(&g.em, '(');
 	if (is_ptr) {
@@ -959,7 +970,7 @@ fn sycl_emit_slice_expr(g: *codegen, n: *tnode) void = {
 			};
 		};
 
-		sycl_emit_error_args(g, n.ref.pos);
+		sycl_emit_error_args(g, sycl_check_pos(n));
 		e_c(&g.em, ')');
 		return;
 	};
@@ -982,7 +993,7 @@ fn sycl_emit_slice_expr(g: *codegen, n: *tnode) void = {
 			sycl_expr(g, slice_arr);
 			e_c(&g.em, ')');
 		};
-		sycl_emit_error_args(g, n.ref.pos);
+		sycl_emit_error_args(g, sycl_check_pos(n));
 		e_c(&g.em, ')');
 		return;
 	};
@@ -1006,7 +1017,9 @@ fn sycl_emit_slice_index_expr(g: *codegen, n: *tnode, arr: *tnode, idx: *tnode) 
 	sycl_emit_slice_value(g, arr, idx_slice_is_ptr);
 	emit_s(&g.em, ", ");
 	sycl_expr(g, idx);
-	sycl_emit_error_args(g, n.ref.pos);
+	// The index is what is out of bounds: report it, as the C backend
+	// does for an array index
+	sycl_emit_error_args(g, sycl_check_pos(idx));
 	e_c(&g.em, ')');
 	return true;
 };
@@ -1040,7 +1053,7 @@ fn sycl_emit_slice_assign(
 	sycl_emit_slice_value(g, arr, slice_is_ptr);
 	emit_s(&g.em, ", ");
 	sycl_expr(g, idx);
-	sycl_emit_error_args(g, target.ref.pos);
+	sycl_emit_error_args(g, sycl_check_pos(idx));
 	emit_s(&g.em, ");");
 	e_nl(&g.em);
 	emit_s(&g.em, "if (!__psycl_slice_ptr) return;");

@@ -1,0 +1,40 @@
+// A failed runtime check of a slice operation reports where it is. Reading
+// or storing a slice element out of bounds, and slicing an array, a slice or
+// a buffer out of range, all reported line 1, column 1: the parser builds
+// index and slice nodes without a token of their own.
+//
+// The harness launches one work item per case and expects the line and
+// column of the index (for an element) or of the start of the slice
+// expression, as they stand below: keep the kernel body where it is, or
+// update the table in 087_slice_error_location.c.
+
+#[kernel] fn slice_error_location(
+	idx: sycl::id1,
+	#[global] #[read] input: *[*]u32,
+	#[global] #[write] output: *[*]u32,
+	N: size
+) void = {
+	let i = idx[0];
+	if (i < N) {
+		let which = input[0];
+		let a: [4]u32 = [10u32, 20u32, 30u32, 40u32];
+		let s: []u32 = a[0..4];
+		let bad: size = 100z;
+		let rd: size = 1z;
+		let wr: size = 2z;
+		let hi_a: size = 3z;
+		let hi_s: size = 4z;
+		let hi_b: size = 2z;
+		if (which == 1u32) { rd = bad; };
+		if (which == 2u32) { wr = bad; };
+		if (which == 3u32) { hi_a = bad; };
+		if (which == 4u32) { hi_s = bad; };
+		if (which == 5u32) { hi_b = bad; };
+		let v = s[rd];
+		s[wr] = v + 1u32;
+		let from_array = a[1..hi_a];
+		let from_slice = s[0..hi_s];
+		let from_buffer = input[0..hi_b];
+		output[i] = v + from_array[0] + from_slice[3] + from_buffer[1];
+	};
+};
