@@ -48,6 +48,10 @@ let sycl_kernel_count: size = 0;
 // Current kernel context (when emitting operator() body)
 let sycl_current_kernel: nullable *sycl_kernel_info = null;
 
+// Statement or declaration being generated: where sycl_err reports an error
+// about a node that has no token of its own.
+let sycl_cur_ref: bref = bref { pos = 0, length = 0 };
+
 // Error reference tracking (for device error propagation)
 // (defined in gen_sycl.pka)
 
@@ -184,8 +188,13 @@ fn sycl_collect_device_functions(g: *codegen, unit: *tnode) void = {
 // Utility Functions
 // ============================================================================
 
+// Nodes the parser builds without a token (an index, an assignment, a bool
+// literal, a wrapper type) have an empty ref, which err_bref would report as
+// line 1, column 1. Use the statement or declaration being generated.
 fn sycl_err(g: *codegen, r: bref, msg: str) void = {
-	err_bref(r, g.t.src, g.t.src_len, msg);
+	let at = r;
+	if (bref_is_empty(at)) { at = sycl_cur_ref; };
+	err_bref(at, g.t.src, g.t.src_len, msg);
 };
 
 fn sycl_warn(g: *codegen, r: bref, msg: str) void = {
@@ -616,14 +625,21 @@ fn sycl_emit_type(g: *codegen, ty: *tnode) void = {
 	};
 };
 
-fn sycl_emit_asgn_op(g: *codegen, tk: u16) void = {
+// Every assignment operator of the language (tok_is_assign); C++ spells
+// them the same way. ref locates the assignment for the error.
+fn sycl_emit_asgn_op(g: *codegen, tk: u16, ref: bref) void = {
 	if (tk == TK_EQ) { emit_s(&g.em, " = "); return; };
 	if (tk == TK_PLUS_EQ) { emit_s(&g.em, " += "); return; };
 	if (tk == TK_MINUS_EQ) { emit_s(&g.em, " -= "); return; };
 	if (tk == TK_STAR_EQ) { emit_s(&g.em, " *= "); return; };
 	if (tk == TK_SLASH_EQ) { emit_s(&g.em, " /= "); return; };
 	if (tk == TK_PERCENT_EQ) { emit_s(&g.em, " %= "); return; };
-	sycl_err(g, bref_empty(), "unsupported assignment operator in SYCL");
+	if (tk == TK_AMP_EQ) { emit_s(&g.em, " &= "); return; };
+	if (tk == TK_PIPE_EQ) { emit_s(&g.em, " |= "); return; };
+	if (tk == TK_CARET_EQ) { emit_s(&g.em, " ^= "); return; };
+	if (tk == TK_SHL_EQ) { emit_s(&g.em, " <<= "); return; };
+	if (tk == TK_SHR_EQ) { emit_s(&g.em, " >>= "); return; };
+	sycl_err(g, ref, "unsupported assignment operator in SYCL");
 };
 
 // Emit variable declaration with proper array handling
@@ -694,6 +710,7 @@ fn sycl_find_param(fn_node: *tnode, param_name: bref, src: *[*]u8) nullable *tno
 };
 
 fn sycl_register_kernel(g: *codegen, fn_node: *tnode) void = {
+	sycl_cur_ref = fn_node.ref;
 	if (sycl_kernel_count >= 64) {
 		sycl_err(g, fn_node.ref, "too many kernels (max 64 per file)");
 	};
@@ -843,6 +860,7 @@ fn sycl_collect_kernels(g: *codegen, unit: *tnode) void = {
 
 fn sycl_emit_device_function(g: *codegen, fn_node: *tnode) void = {
 	if ((fn_node.flags & F_EXTERN) != 0) { return; };
+	sycl_cur_ref = fn_node.ref;
 	let info_opt = sycl_fn_find(fn_node.ref, g.t.src);
 	let needs_error = false;
 	match (info_opt) {
@@ -1361,10 +1379,17 @@ fn sycl_emit_struct_lit(g: *codegen, n: *tnode) void = {
 	e_c(&g.em, '}');
 };
 
-// Source position for an error about a node that has no token of its own.
+// Source position for an error about a node that has no token of its own:
+// the first token below it, following first children. (node_ref_first pushes
+// all children of a node on a 64-entry stack and aborts on a longer block.)
 fn sycl_node_ref(n: *tnode) bref = {
-	if (!bref_is_empty(n.ref)) { return n.ref; };
-	return node_ref_first(n);
+	let cur: *tnode = n;
+	for (bref_is_empty(cur.ref)) {
+		let child = t_first(cur);
+		if (child == null) { break; };
+		cur = unwrap(child);
+	};
+	return cur.ref;
 };
 
 // Base of a postfix operator ([], ., ->). A cast is emitted as `(T)(x)` and
@@ -1987,7 +2012,7 @@ fn sycl_asgn(g: *codegen, n: *tnode, with_semicolon: bool) void = {
 	};
 
 	sycl_expr(g, target);
-	sycl_emit_asgn_op(g, n.ival: u16);
+	sycl_emit_asgn_op(g, n.ival: u16, sycl_node_ref(target));
 	sycl_expr_expected(g, val, expected);
 	if (with_semicolon) { e_stmt_end(&g.em); };
 };
@@ -2006,6 +2031,8 @@ fn sycl_for_clause(g: *codegen, n: *tnode) void = {
 
 fn sycl_stmt(g: *codegen, n: *tnode) void = {
 	let k = n.kind;
+	let stmt_ref = sycl_node_ref(n);
+	if (!bref_is_empty(stmt_ref)) { sycl_cur_ref = stmt_ref; };
 
 	// Let/variable declaration
 	if (k == N_LET) {
@@ -3616,6 +3643,7 @@ fn sycl_emit_struct_typedefs(g: *codegen, unit: *tnode) void = {
 	for (decl_opt != null) {
 		let decl = unwrap(decl_opt);
 		if (decl.kind == N_TYPEDEF) {
+			sycl_cur_ref = decl.ref;
 			let ty = t_first_nn(decl);
 			if (ty.kind == N_T_STRUCT) {
 				emit_s(&g.em, "typedef struct ");
@@ -3668,6 +3696,7 @@ fn sycl_emit_globals(g: *codegen, unit: *tnode) void = {
 			decl_opt = decl.next;
 			continue;
 		};
+		sycl_cur_ref = decl.ref;
 		if (decl.kind == N_GLOBAL && (decl.flags & F_MUTABLE) != 0) {
 			sycl_err(g, decl.ref, "mutable globals are not supported in SYCL");
 			decl_opt = decl.next;
@@ -3734,6 +3763,7 @@ fn pkgen_generate_sycl(g: *codegen) void = {
 
 	// Kernel launch declarations
 	for (let decl_idx = 0z; decl_idx < sycl_kernel_count; decl_idx += 1) {
+		sycl_cur_ref = sycl_kernels[decl_idx].name;
 		sycl_emit_c_api_kernel_declaration(g, &sycl_kernels[decl_idx]);
 		sycl_emit_c_api_kernel_async_declaration(g, &sycl_kernels[decl_idx]);
 	};
@@ -3772,12 +3802,14 @@ fn pkgen_generate_sycl(g: *codegen) void = {
 
 	// === Emit kernel classes ===
 	for (let class_idx = 0z; class_idx < sycl_kernel_count; class_idx += 1) {
+		sycl_cur_ref = sycl_kernels[class_idx].name;
 		sycl_emit_kernel_class(g, &sycl_kernels[class_idx]);
 		e_nl(&g.em);
 	};
 
 	// === Emit launch helpers ===
 	for (let launch_idx = 0z; launch_idx < sycl_kernel_count; launch_idx += 1) {
+		sycl_cur_ref = sycl_kernels[launch_idx].name;
 		sycl_emit_launch_helper(g, &sycl_kernels[launch_idx]);
 		e_nl(&g.em);
 	};
@@ -3787,6 +3819,7 @@ fn pkgen_generate_sycl(g: *codegen) void = {
 	e_nl(&g.em);
 
 	for (let impl_idx = 0z; impl_idx < sycl_kernel_count; impl_idx += 1) {
+		sycl_cur_ref = sycl_kernels[impl_idx].name;
 		sycl_emit_c_api_kernel_implementation(g, &sycl_kernels[impl_idx]);
 		sycl_emit_c_api_kernel_async_implementation(g, &sycl_kernels[impl_idx]);
 		e_nl(&g.em);

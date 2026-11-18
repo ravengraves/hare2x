@@ -72,6 +72,21 @@ run_fail_test() {
 
     local cfile="$TMPDIR/${name}.c"
 
+    # A test can name the error it expects in a line "// EXPECT: <text>".
+    # pika2c itself must then reject the file with that text in the first
+    # line it prints (the lines after it quote the source).
+    local expect
+    expect=$(sed -n 's|^// EXPECT: ||p' "$file" | head -n 1)
+    if [ -n "$expect" ]; then
+        if "$TMPDIR/pika2c" < "$file" > "$cfile" 2> "$TMPDIR/${name}.err"; then
+            fail "should have failed"; return
+        fi
+        if ! head -n 1 "$TMPDIR/${name}.err" | grep -qF -- "$expect"; then
+            fail "expected error: $expect"; return
+        fi
+        pass; return
+    fi
+
     # First check: does pika2c reject it?
     if ! "$TMPDIR/pika2c" < "$file" > "$cfile" 2> /dev/null; then
         pass; return

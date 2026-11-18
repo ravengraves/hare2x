@@ -1046,7 +1046,7 @@ fn sycl_emit_slice_assign(
 	emit_s(&g.em, "if (!__psycl_slice_ptr) return;");
 	e_nl(&g.em);
 	emit_s(&g.em, "*__psycl_slice_ptr");
-	sycl_emit_asgn_op(g, op);
+	sycl_emit_asgn_op(g, op, sycl_node_ref(target));
 	sycl_expr_expected(g, val, expected);
 	e_stmt_end(&g.em);
 	e_block_end(&g.em);
