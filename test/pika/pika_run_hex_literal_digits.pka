@@ -1,0 +1,42 @@
+// pika_run_hex_literal_digits.pka - `f` is a digit in a hex literal: 0x1f32
+// is the integer 0x1f32, not 0x1 with the float suffix f32. It used to
+// become ((float)0x1).
+
+def MASK: u32 = 0xff_ff32u32;
+
+fn low(x: u32) u32 = {
+	return x & 0xf64;
+};
+
+export fn main() void = {
+	let a = 0x1f32;
+	let b = 0xf32;
+	let c = 0xff64;
+	let d = 0x1_f64;
+	assert(a == 7986);
+	assert(b == 3890);
+	assert(c == 65380);
+	assert(d == 8036);
+	assert(0xF32 == b);
+	assert(a / 2 == 3993);
+
+	// An integer suffix after the digits is still a suffix
+	let e: u8 = 0xffu8;
+	let f: i32 = 0x1fi32;
+	let g: u32 = 0xf32u32;
+	let h: i64 = 0x1f64i64;
+	let i: size = 0xf32z;
+	assert(e == 255u8);
+	assert(f == 31i32);
+	assert(g == 3890u32);
+	assert(h == 8036i64);
+	assert(i == 3890z);
+	assert(MASK == 16777010u32);
+	assert(low(0xffffu32) == 3940u32);
+
+	// f32 and f64 remain float suffixes of a decimal literal
+	let j: f32 = 2f32;
+	let k: f64 = 3f64;
+	assert(j * j == 4f32);
+	assert(k + k == 6f64);
+};

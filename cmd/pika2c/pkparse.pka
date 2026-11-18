@@ -812,6 +812,14 @@ fn p_primary(p: *parser) *tnode = {
 		tok_nn = m_need(&p.c, TK_INT);
 		suf_len = 0;
 		suf_tok = num_suffix_tok_end(tok_nn.ref, p.t.src, &suf_len);
+		// The suffix is looked for at the end of the token, and `f` is a
+		// hex digit: 0x1f32 ends in the digits f32, not in a float suffix.
+		// No integer token has one; the lexer makes a decimal literal with
+		// f32 or f64 a TK_FLOAT and does not take them after a prefix.
+		if (suf_tok == TK_F32 || suf_tok == TK_F64) {
+			suf_tok = 0;
+			suf_len = 0;
+		};
 		lit_ref = tok_nn.ref;
 		if (suf_len > 0) {
 			lit_ref = bref { pos = tok_nn.ref.pos, length = tok_nn.ref.length - suf_len };
