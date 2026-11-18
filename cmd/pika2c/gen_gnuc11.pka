@@ -873,6 +873,11 @@ fn g_int(g: *codegen, n: *tnode) void = {
 	let r = n.ref;
 	if (r.length >= 2 && src[r.pos] == '0' && (src[r.pos + 1] == 'x' || src[r.pos + 1] == 'X')) {
 		e_hex(&g.em, n.ival: u64);
+	} else if (int_lit_is_wide(n, src)) {
+		// 2^63 or more: n.ival is negative (see int_lit_is_wide)
+		e_int_lit_wide(&g.em, n, src);
+		c_int_suffix(&g.em, C_SUFFIX_ULL);
+		return;
 	} else {
 		e_i(&g.em, n.ival);
 	};
@@ -998,6 +1003,11 @@ fn g_un(g: *codegen, n: *tnode) void = {
 		emit_s(&g.em, ") + (");
 		g_expr(g, idx);
 		emit_s(&g.em, "))");
+		return;
+	};
+	if (op == TK_MINUS && int_lit_is_i64_min_magnitude(inner, g.t.src)) {
+		// The smallest i64; its magnitude is not an i64 constant
+		emit_s(&g.em, "(-9223372036854775807LL - 1)");
 		return;
 	};
 	e_c(&g.em, '(');

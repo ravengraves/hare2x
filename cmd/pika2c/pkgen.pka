@@ -218,6 +218,89 @@ fn vars_register(g: *codegen, key: bref, val: u64) void = {
 
 // Target-specific mapping helpers live in gen_gnuc11.pka and gen_js.pka.
 
+// --- Codegen: Integer literals of 2^63 and more ---
+// tnode.ival is an i64, so the value of a literal of 2^63 or more is kept
+// as a negative number, and a backend that prints ival gives the literal a
+// minus sign: 18446744073709551615 came out as -1. That is the right bit
+// pattern where the place is a u64 and the wrong value everywhere else
+// (`let x = 18446744073709551615;`, an f64). The C and SYCL backends write
+// such a literal as an unsigned constant instead. The value is taken from
+// the source text, which is also exact when pika2c runs as JavaScript.
+
+// True for a literal from the source whose value is 2^63 or more
+fn int_lit_is_wide(n: *tnode, src: *[*]u8) bool = {
+	if (n.kind != N_INT || n.ref.length == 0) { return false; };
+	let hi: u64 = 0;
+	let lo: u64 = 0;
+	if (!int_lit_halves(n.ref, src, &hi, &lo)) { return false; };
+	return hi >= 2147483648;
+};
+
+// True for a literal from the source whose value is exactly 2^63, the
+// magnitude of the smallest i64. With a minus sign it is that value, which
+// has no literal in C: -9223372036854775808 is the negation of a constant
+// that does not fit a signed type.
+fn int_lit_is_i64_min_magnitude(n: *tnode, src: *[*]u8) bool = {
+	if (n.kind != N_INT || n.ref.length == 0) { return false; };
+	let hi: u64 = 0;
+	let lo: u64 = 0;
+	if (!int_lit_halves(n.ref, src, &hi, &lo)) { return false; };
+	return hi == 2147483648 && lo == 0;
+};
+
+fn e_hex_half(em: *emitter, half_val: u64, pad: bool) void = {
+	let buf: [8]u8 = [0...];
+	let v = half_val;
+	let i = 8z;
+	for (i > 0) {
+		i -= 1;
+		let digit = (v % 16): u8;
+		if (digit < 10) {
+			buf[i] = ('0': u8) + digit;
+		} else {
+			buf[i] = ('a': u8) + digit - 10;
+		};
+		v /= 16;
+	};
+	let start = 0z;
+	if (!pad) {
+		for (start < 7 && buf[start] == '0') { start += 1; };
+	};
+	for (let j = start; j < 8; j += 1) {
+		e_c(em, buf[j]);
+	};
+};
+
+// The digits of a wide literal as an unsigned constant of the target: a
+// decimal literal as it is written, without underscores and leading zeros
+// (which would make it octal in C), any other base in hex.
+fn e_int_lit_wide(em: *emitter, n: *tnode, src: *[*]u8) void = {
+	let r = n.ref;
+	let prefixed = false;
+	if (r.length >= 2 && src[r.pos] == '0') {
+		let prefix_c = src[r.pos + 1];
+		prefixed = prefix_c == 'x' || prefix_c == 'X' || prefix_c == 'o' || prefix_c == 'O' ||
+			prefix_c == 'b' || prefix_c == 'B';
+	};
+	if (prefixed) {
+		let hi: u64 = 0;
+		let lo: u64 = 0;
+		int_lit_halves(r, src, &hi, &lo);
+		emit_s(em, "0x");
+		e_hex_half(em, hi, false);
+		e_hex_half(em, lo, true);
+		return;
+	};
+	let leading = true;
+	for (let i = 0z; i < r.length; i += 1) {
+		let c = src[r.pos + i];
+		if (c == '_') { continue; };
+		if (leading && c == '0') { continue; };
+		leading = false;
+		e_c(em, c);
+	};
+};
+
 // --- Codegen: Expressions ---
 fn type_is_ptr_uarr(ty: *tnode) bool = {
 	if (ty.kind != N_T_PTR) { return false; };

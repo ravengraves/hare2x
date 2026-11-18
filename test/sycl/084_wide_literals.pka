@@ -1,0 +1,64 @@
+// Literals of 2^63 and more are unsigned constants in the C++ output. They
+// were printed from their i64 bit pattern, 18446744073709551615 as -1: the
+// right value under a cast to u64 and the wrong one anywhere else.
+
+// Without a type the variable is `auto`; it was an int holding -1
+fn untyped_half() u64 = {
+	let m = 18446744073709551615;
+	return (m / 2): u64;
+};
+
+fn octal_half() u64 = {
+	let m = 0o1777777777777777777777;
+	return (m / 2): u64;
+};
+
+// Converted to a float the value is positive
+fn float_sign() u64 = {
+	let f: f64 = 18446744073709551615: f64;
+	if (f > 1.0e19) {
+		return 1u64;
+	};
+	return 0u64;
+};
+
+// With a suffix, in every base
+fn typed(k: u64) u64 = {
+	if (k == 0u64) { return 18446744073709551615u64; };
+	if (k == 1u64) { return 0xffff_ffff_ffff_fffeu64; };
+	if (k == 2u64) { return 0b1000000000000000000000000000000000000000000000000000000000000001u64; };
+	return 9223372036854775808u64;
+};
+
+// A minus sign in front of 2^63 is the smallest i64; it was the negation of
+// an unsigned constant, which is positive
+fn smallest_is_negative() u64 = {
+	let m = -9223372036854775808;
+	if (m < 0) {
+		return (m + 9223372036854775807): u64;
+	};
+	return 0u64;
+};
+
+#[kernel] fn wide_literals(
+	idx: sycl::id1,
+	#[global] #[write] output: *[*]u64,
+	N: size
+) void = {
+	let i = idx[0];
+	if (i < N) {
+		let r: u64 = 0u64;
+		if (i == 0z) {
+			r = untyped_half();
+		} else if (i == 1z) {
+			r = octal_half();
+		} else if (i == 2z) {
+			r = float_sign();
+		} else if (i == 3z) {
+			r = smallest_is_negative();
+		} else {
+			r = typed((i - 4z): u64);
+		};
+		output[i] = r;
+	};
+};

@@ -1,0 +1,125 @@
+// pika_run_literal_contexts.pka - an integer literal without a suffix takes
+// the type of the place it is written in. The largest and smallest value of
+// every type are accepted in each such place, a minus sign being part of the
+// value; fail/pika_literal_context_* cover what does not fit.
+
+type pair = struct { lo: i8, hi: u16 };
+type byte = u8;
+
+def I64_MIN: i64 = -9223372036854775807i64 - 1i64;
+def SMALLEST: i8 = -128;
+def LARGEST: u32 = 4294967295;
+def UNTYPED_MIN = -128;
+def UNTYPED_MAX = 65535;
+
+let g_min: i16 = -32768;
+let g_arr: [3]u8 = [0, 128, 255];
+const g_max: u16 = 65535;
+
+fn clamp(x: i8, lim: u8 = 255) i8 = {
+	if (lim == 255) { return x; };
+	return -128;
+};
+
+fn widen(x: i32) i64 = {
+	return x: i64;
+};
+
+fn smallest() i32 = {
+	return -2147483648;
+};
+
+fn pick(c: bool) u8 = {
+	return if (c) { yield 255; } else { yield 0; };
+};
+
+export fn main() void = {
+	let a: i8 = -128;
+	let b: i8 = 127;
+	let c: u8 = 255;
+	let d: i16 = -32768;
+	let e: u16 = 65535;
+	let f: i32 = -2147483648;
+	let f_max: i32 = 2147483647;
+	let g: u32 = 4294967295;
+	let h: i64 = -9223372036854775808;
+	let h_max: i64 = 9223372036854775807;
+	let i: u64 = 18446744073709551615;
+	let j: size = 18446744073709551615;
+	let k: byte = 255;
+	const l: u8 = 0xff;
+	static let m: i8 = -128;
+	let zero: u8 = -0;
+
+	assert(a: i32 == -128i32);
+	assert(b: i32 == 127i32);
+	assert(c: i32 == 255i32);
+	assert(d: i32 == -32768i32);
+	assert(e: i32 == 65535i32);
+	assert(widen(f) == -2147483648i64);
+	assert(widen(f_max) == 2147483647i64);
+	assert(g == 0xffff_ffffu32);
+	// A minus sign in front of 2^63 is the smallest i64, not its negation
+	assert(h == I64_MIN);
+	assert(h < 0i64);
+	assert(h_max > 0i64);
+	assert(i == 0xffff_ffff_ffff_ffffu64);
+	assert(j == 0xffff_ffff_ffff_ffffz);
+	assert(k == 255u8);
+	assert(l == 255u8);
+	assert(m: i32 == -128i32);
+	assert(zero == 0u8);
+
+	// Assignment and compound assignment
+	let n: u8 = 0;
+	n = 255;
+	n -= 255;
+	n += 255;
+	n >>= 7;
+	assert(n == 1u8);
+	let o: i8 = 0;
+	o = -128;
+	o += 127;
+	assert(o: i32 == -1i32);
+
+	// Fields, elements and the target of a pointer
+	let p = pair { lo = -128, hi = 65535 };
+	p.lo = 127;
+	p.hi = 0;
+	p.hi += 65535;
+	assert(p.lo: i32 == 127i32 && p.hi: i32 == 65535i32);
+	let q: [4]i16 = [-32768, 32767, 0...];
+	q[2] = -32768;
+	assert(q[0]: i32 + q[1]: i32 == -1i32 && q[2] == q[0] && q[3] == 0i16);
+	let r: []u8 = [0, 255];
+	assert(r[1] == 255u8);
+	let s: *u8 = &n;
+	*s = 255;
+	assert(n == 255u8);
+	g_arr[0] = 255;
+	assert(g_arr[0] == g_arr[2] && g_arr[1] == 128u8);
+
+	// Arguments, default arguments, return values, yields
+	assert(clamp(-128): i32 == -128i32);
+	assert(clamp(127, 255): i32 == 127i32);
+	assert(clamp(127, 0): i32 == -128i32);
+	assert(widen(smallest()) == -2147483648i64);
+	assert(pick(true) == 255u8 && pick(false) == 0u8);
+	let t: u16 = switch (n) {
+	case 255 => yield 65535;
+	case => yield 0;
+	};
+	assert(t == g_max);
+
+	// Typed and untyped module-level constants
+	assert(SMALLEST == a && LARGEST == g && g_min == d);
+	let u: i8 = UNTYPED_MIN;
+	let v: u16 = UNTYPED_MAX;
+	let w: i32 = UNTYPED_MAX;
+	assert(u == a && v == e && w == 65535i32);
+
+	// A wider place takes the same literal, and so does a float
+	let x: i64 = 300;
+	let y: f64 = 300;
+	assert(x == 300i64 && y == 300.0);
+};

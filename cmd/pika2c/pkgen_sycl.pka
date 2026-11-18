@@ -1412,6 +1412,12 @@ fn sycl_expr_impl(g: *codegen, n: *tnode) void = {
 
 	// Literals
 	if (k == N_INT || k == TK_INT) {
+		if (int_lit_is_wide(n, g.t.src)) {
+			// 2^63 or more: n.ival is negative (see int_lit_is_wide)
+			e_int_lit_wide(&g.em, n, g.t.src);
+			emit_s(&g.em, "ULL");
+			return;
+		};
 		e_i(&g.em, n.ival);
 		return;
 	};
@@ -1575,6 +1581,11 @@ fn sycl_expr_impl(g: *codegen, n: *tnode) void = {
 				};
 			case null => void;
 			};
+		};
+		if (op == TK_MINUS && int_lit_is_i64_min_magnitude(unary_inner, g.t.src)) {
+			// The smallest i64; its magnitude is not an i64 constant
+			emit_s(&g.em, "(-9223372036854775807LL - 1)");
+			return;
 		};
 		e_node(&g.em, n);  // Emit operator
 		e_c(&g.em, '(');

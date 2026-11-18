@@ -1,0 +1,10 @@
+// EXPECT: 4:26: error: integer literal 200 does not fit in i8 (range -128 to 127)
+// The default value of a parameter
+
+fn bump(x: i32, by: i8 = 200) i32 = {
+	return x + by: i32;
+};
+
+export fn main() void = {
+	assert(bump(1) == 201i32);
+};

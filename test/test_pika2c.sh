@@ -137,11 +137,13 @@ done
 
 # pika_*.pka are skipped by the hare2c suites. They are compiled only,
 # except pika_run_*.pka, which have a main and are run like the tests above.
+# pika_c_run_*.pka are run too; test_pika_js.js skips pika_c_*, which test
+# what only the C backend can represent.
 echo && echo "=== pika2c  Pika-Only Tests ===" && echo
 for f in test/pika/pika_*.pka; do
     [ -f "$f" ] || continue
     case "$(basename "$f")" in
-    pika_run_*) run_test "$(basename ${f%.pka})" "$f";;
+    pika_run_*|pika_c_run_*) run_test "$(basename ${f%.pka})" "$f";;
     *) run_compile_test "$(basename ${f%.pka})" "$f";;
     esac
 done

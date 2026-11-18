@@ -420,6 +420,7 @@ fn int_lit_halves(r: bref, src: *[*]u8, hi_out: *u64, lo_out: *u64) bool = {
 // Largest value of the integer type a literal suffix names, as halves.
 // Returns false for a suffix that is not an integer type. size, int and
 // uint are platform-sized; 64 bits is the widest they are on any target.
+// (No suffix names uintptr; pkcheck.pka asks for it as the type of a place.)
 fn int_suffix_max(tok: u16, hi_out: *u64, lo_out: *u64) bool = {
 	if (tok == TK_U8) { *hi_out = 0; *lo_out = 255; return true; };
 	if (tok == TK_I8) { *hi_out = 0; *lo_out = 127; return true; };
@@ -427,7 +428,7 @@ fn int_suffix_max(tok: u16, hi_out: *u64, lo_out: *u64) bool = {
 	if (tok == TK_I16) { *hi_out = 0; *lo_out = 32767; return true; };
 	if (tok == TK_U32) { *hi_out = 0; *lo_out = 4294967295; return true; };
 	if (tok == TK_I32) { *hi_out = 0; *lo_out = 2147483647; return true; };
-	if (tok == TK_U64 || tok == TK_SIZE || tok == TK_PRIM_UINT) {
+	if (tok == TK_U64 || tok == TK_SIZE || tok == TK_PRIM_UINT || tok == TK_UINTPTR) {
 		*hi_out = 4294967295;
 		*lo_out = 4294967295;
 		return true;
@@ -451,6 +452,7 @@ fn int_suffix_name(tok: u16) str = {
 	if (tok == TK_I64) { return "i64"; };
 	if (tok == TK_SIZE) { return "size"; };
 	if (tok == TK_PRIM_UINT) { return "uint"; };
+	if (tok == TK_UINTPTR) { return "uintptr"; };
 	return "int";
 };
 
@@ -461,7 +463,7 @@ fn int_suffix_range(tok: u16) str = {
 	if (tok == TK_I16) { return "-32768 to 32767"; };
 	if (tok == TK_U32) { return "0 to 4294967295"; };
 	if (tok == TK_I32) { return "-2147483648 to 2147483647"; };
-	if (tok == TK_U64 || tok == TK_SIZE || tok == TK_PRIM_UINT) {
+	if (tok == TK_U64 || tok == TK_SIZE || tok == TK_PRIM_UINT || tok == TK_UINTPTR) {
 		return "0 to 18446744073709551615";
 	};
 	return "-9223372036854775808 to 9223372036854775807";

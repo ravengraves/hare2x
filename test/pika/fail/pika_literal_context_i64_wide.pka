@@ -1,0 +1,9 @@
+// EXPECT: 7:15: error: integer literal 18446744073709551615 does not fit in i64 (range -9223372036854775808 to 9223372036854775807)
+// A literal of 2^63 or more is a u64 and is rejected where the place is
+// signed; it used to be emitted as a negative number there.
+
+export fn main() void = {
+	let u: u64 = 18446744073709551615;
+	let x: i64 = 18446744073709551615;
+	assert(u != 0u64 && x == -1i64);
+};

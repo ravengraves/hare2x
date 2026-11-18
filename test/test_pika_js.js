@@ -20,9 +20,12 @@ if (!fs.existsSync(runtimePath)) {
 }
 
 const runtime = fs.readFileSync(runtimePath, "utf8");
+// pika_c_*.pka test what only the C backend can represent (a u64 of 2^63 or
+// more is a negative JS number here); test_pika2c.sh runs them.
 const tests = fs
 	.readdirSync(testDir, { withFileTypes: true })
 	.filter((entry) => entry.isFile() && entry.name.endsWith(".pka"))
+	.filter((entry) => !entry.name.startsWith("pika_c_"))
 	.map((entry) => path.join(testDir, entry.name))
 	.sort();
 

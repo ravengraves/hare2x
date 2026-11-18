@@ -1,0 +1,8 @@
+// EXPECT: 6:7: error: integer literal 500 does not fit in u8 (range 0 to 255)
+// Compound assignment: x += 500 added 244
+
+export fn main() void = {
+	let x: u8 = 1;
+	x += 500;
+	assert(x == 245u8);
+};

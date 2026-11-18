@@ -1,0 +1,10 @@
+-T sycl
+// EXPECT: 7:14: error: integer literal -129 does not fit in i8 (range -128 to 127)
+// The SYCL backend type-checks an untyped literal only when it stands alone:
+// a literal with a minus sign passed, and this became `int8_t y = -(129);`.
+// The range check is made before any backend runs. Lines are counted from
+// the one after the -T directive.
+fn low() i8 = {
+	let y: i8 = -129;
+	return y;
+};

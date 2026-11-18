@@ -355,6 +355,12 @@ fn js_emit_un(g: *codegen, n: *tnode) void = {
 		e_paren_close(&g.em);
 		return;
 	};
+	if (op == TK_MINUS && int_lit_is_i64_min_magnitude(t_first_nn(n), g.t.src)) {
+		// -2^63: the literal alone is emitted as its i64 bit pattern, which
+		// is this value already, and negating it would give +2^63
+		emit_s(&g.em, "(-9223372036854775808)");
+		return;
+	};
 	if (op == TK_MINUS) { e_c(&g.em, '-'); }
 	else if (op == TK_BANG) { e_c(&g.em, '!'); }
 	else if (op == TK_TILDE) { e_c(&g.em, '~'); }

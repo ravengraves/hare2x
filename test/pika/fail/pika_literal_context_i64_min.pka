@@ -1,0 +1,8 @@
+// EXPECT: 6:15: error: integer literal -9223372036854775809 does not fit in i64 (range -9223372036854775808 to 9223372036854775807)
+// One below the smallest i64. -9223372036854775808 itself is accepted
+// (test/pika/pika_run_literal_contexts.pka).
+
+export fn main() void = {
+	let x: i64 = -9223372036854775809;
+	assert(x > 0i64);
+};
