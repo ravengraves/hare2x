@@ -1555,6 +1555,18 @@ fn sycl_expr_impl(g: *codegen, n: *tnode) void = {
 			};
 			return;
 		};
+		if (bin_op == TK_LXOR) {
+			// C++ has no logical xor; `^^` written out as it is does not
+			// compile. Two bools differ when exactly one of them is true,
+			// and != evaluates both operands, as ^^ does. The conversions
+			// keep it a logical operation whatever the operands are.
+			emit_s(&g.em, "(bool(");
+			sycl_expr(g, left);
+			emit_s(&g.em, ") != bool(");
+			sycl_expr(g, right);
+			emit_s(&g.em, "))");
+			return;
+		};
 		e_c(&g.em, '(');
 		sycl_expr(g, left);
 		e_sp(&g.em);
