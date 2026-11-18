@@ -359,7 +359,18 @@ fn js_emit_un(g: *codegen, n: *tnode) void = {
 	else if (op == TK_BANG) { e_c(&g.em, '!'); }
 	else if (op == TK_TILDE) { e_c(&g.em, '~'); }
 	else { err_bref(n.ref, g.t.src, g.t.src_len, "gen_js: unsupported unary operator"); };
-	js_expr(g, t_first_nn(n));
+	// The operator is emitted as a bare prefix, and a cast emits nothing of
+	// its own. A negated operand that itself begins with a minus sign must
+	// keep its parentheses: `-(-a)` came out as `--a`, a decrement.
+	let inner: *tnode = t_first_nn(n);
+	let first: *tnode = inner;
+	for (first.kind == N_CAST) { first = t_first_nn(first); };
+	let wrap = op == TK_MINUS &&
+		((first.kind == N_UN && first.ival == TK_MINUS: i64) ||
+		(first.kind == N_INT && first.ival < 0));
+	if (wrap) { e_c(&g.em, '('); };
+	js_expr(g, inner);
+	if (wrap) { e_c(&g.em, ')'); };
 };
 
 fn js_call_fn_node(g: *codegen, callee: *tnode) nullable *tnode = {
