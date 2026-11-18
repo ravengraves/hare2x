@@ -1,0 +1,97 @@
+// The after clause of a three-clause for loop takes every assignment
+// operator the assignment statement takes. The parser took only
+// += -= *= /=, so `for (...; ...; m >>= 1u32)` was a parse error in every
+// backend.
+
+// >>=  number of bits needed for n
+fn bit_length(n: u32) u32 = {
+	let count: u32 = 0u32;
+	for (let m = n; m != 0u32; m >>= 1u32) {
+		count += 1u32;
+	};
+	return count;
+};
+
+// <<=  doublings of 1 until it reaches n
+fn doublings(n: u32) u32 = {
+	let count: u32 = 0u32;
+	for (let a = 1u32; a < n; a <<= 1u32) {
+		count += 1u32;
+	};
+	return count;
+};
+
+// &=  clear the lowest set bit: the number of set bits
+fn popcount(n: u32) u32 = {
+	let count: u32 = 0u32;
+	for (let v = n; v != 0u32; v &= v - 1u32) {
+		count += 1u32;
+	};
+	return count;
+};
+
+// |=  set the bits of n from the lowest up until they are all set
+fn fill_steps(n: u32) u32 = {
+	let count: u32 = 0u32;
+	let bit: u32 = 1u32;
+	for (let d = 0u32; d != n; d |= n & bit) {
+		bit = 1u32 << count;
+		count += 1u32;
+	};
+	return count;
+};
+
+// ^=  t alternates between 0 and 1
+fn last_toggle(rounds: u32) u32 = {
+	let last: u32 = 9u32;
+	let done: u32 = 0u32;
+	for (let t = 0u32; done < rounds; t ^= 1u32) {
+		last = t;
+		done += 1u32;
+	};
+	return last;
+};
+
+// %=  steps of 3 modulo 7 from n back to 0
+fn orbit(n: u32) u32 = {
+	let steps: u32 = 0u32;
+	for (let i = n % 7u32; i != 0u32; i %= 7u32) {
+		steps += 1u32;
+		i += 3u32;
+	};
+	return steps;
+};
+
+// =  halve until 1 is left
+fn halvings(n: u32) u32 = {
+	let count: u32 = 0u32;
+	for (let g = n; g > 1u32; g = g / 2u32) {
+		count += 1u32;
+	};
+	return count;
+};
+
+#[kernel] fn for_after_ops(
+	idx: sycl::id1,
+	#[global] #[read] input: *[*]u32,
+	#[global] #[write] output: *[*]u32,
+	N: size
+) void = {
+	let i = idx[0];
+	if (i < N) {
+		let u = input[i];
+		let r: u32 = bit_length(u);
+		r |= doublings(u) << 6u32;
+		r |= popcount(u) << 12u32;
+		r |= fill_steps(u & 0xffu32) << 18u32;
+		r |= last_toggle(u & 7u32) << 24u32;
+		r |= orbit(u) << 28u32;
+		// In the kernel body itself: bit 31 is the parity of the set bits
+		// of halvings(u)
+		output[i] = 0u32;
+		for (let h = halvings(u); h != 0u32; h &= h - 1u32) {
+			output[i] ^= 1u32 << 31u32;
+		};
+		output[i] |= r;
+	};
+};

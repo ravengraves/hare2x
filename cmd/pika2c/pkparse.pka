@@ -1150,10 +1150,13 @@ fn p_for_cond_after(p: *parser, n: *tnode) void = {
 	m_need(&p.c, TK_RPAREN);
 };
 
+// The after clause is an expression or an assignment with any operator the
+// assignment statement takes (p_stmt). It took only += -= *= /=, and
+// `for (...; ...; m >>= 1)` was a parse error.
 fn p_for_after(p: *parser, n: *tnode) void = {
 	let after = p_expr(p, 1);
 	let opk = m_peek_kind(&p.c);
-	if (kind_in4(opk, TK_PLUS_EQ, TK_MINUS_EQ, TK_STAR_EQ, TK_SLASH_EQ)) {
+	if (tok_is_assign(opk)) {
 		let op_nn: *tnode = m_need(&p.c, opk);
 		let val = p_expr(p, 1);
 		let asgn: *tnode = t_new(p.t, N_ASGN);
