@@ -120,9 +120,15 @@ for f in test/pika/*.pka; do
     run_test "$(basename ${f%.pka})" "$f"
 done
 
-echo && echo "=== pika2c  Pika-Only Compile Tests ===" && echo
+# pika_*.pka are skipped by the hare2c suites. They are compiled only,
+# except pika_run_*.pka, which have a main and are run like the tests above.
+echo && echo "=== pika2c  Pika-Only Tests ===" && echo
 for f in test/pika/pika_*.pka; do
-    [ -f "$f" ] && run_compile_test "$(basename ${f%.pka})" "$f"
+    [ -f "$f" ] || continue
+    case "$(basename "$f")" in
+    pika_run_*) run_test "$(basename ${f%.pka})" "$f";;
+    *) run_compile_test "$(basename ${f%.pka})" "$f";;
+    esac
 done
 
 echo && echo "=== pika2c  Compile-Time Fail Tests ===" && echo

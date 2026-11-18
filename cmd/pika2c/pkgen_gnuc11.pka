@@ -664,10 +664,15 @@ fn g_cast(g: *codegen, n: *tnode) void = {
 		case null => void;
 		};
 	};
+	// A C cast binds tighter than any binary operator, so the operand must
+	// be delimited. Only a comparison is not (see g_is_bare_cmp).
+	let bare = g_is_bare_cmp(g, expr);
 	c_cast_open(&g.em);
 	g_type(g, ty);
 	c_cast_close(&g.em);
+	if (bare) { e_c(&g.em, '('); };
 	g_expr_expected(g, expr, ty);
+	if (bare) { e_c(&g.em, ')'); };
 	e_c(&g.em, ')');
 };
 

@@ -902,6 +902,36 @@ fn is_comparison_op(op: u16) bool = {
 	       op == TK_LE || op == TK_GE;
 };
 
+// g_bin emits a comparison without parentheses of its own (`a < b`), so that
+// `if (a == b)` and `return a < b;` stay free of redundant ones. Every other
+// expression g_expr emits is delimited: a primary, a call, or text inside
+// parentheses. An operator that takes a comparison as an operand therefore
+// has to parenthesize it, or it binds to the comparison's first operand:
+// `(x >= 0): u64` came out as `((uint64_t)x >= 0)`.
+fn g_is_bare_cmp(g: *codegen, n: *tnode) bool = {
+	if (n.kind != N_BIN) { return false; };
+	let op = n.ival: u16;
+	if (!is_comparison_op(op)) { return false; };
+	if (op == TK_EQ_EQ || op == TK_NE) {
+		// String comparisons are emitted as calls to rt_strcmp
+		let left = t_first_nn(n);
+		let right = t_next_nn(left);
+		if (is_str_expr(g, left) || is_str_expr(g, right)) { return false; };
+	};
+	return true;
+};
+
+// Operand of a binary operator. `&&` and `||` bind looser than every
+// comparison in C, as they do in Pika, so `a < b && c < d` needs nothing.
+// Under any other operator the C grammar regroups a bare comparison:
+// `(a == b) == (c == d)` came out as `a == b == c == d`.
+fn g_bin_operand(g: *codegen, parent_op: u16, n: *tnode) void = {
+	let wrap = parent_op != TK_AND && parent_op != TK_OR && g_is_bare_cmp(g, n);
+	if (wrap) { e_c(&g.em, '('); };
+	g_expr(g, n);
+	if (wrap) { e_c(&g.em, ')'); };
+};
+
 fn g_bin(g: *codegen, n: *tnode) void = {
 	let left = t_first_nn(n);
 	let right = t_next_nn(left);
@@ -924,9 +954,9 @@ fn g_bin(g: *codegen, n: *tnode) void = {
 	};
 	let needs_parens = !is_comparison_op(op);
 	if (needs_parens) { e_c(&g.em, '('); };
-	g_expr(g, left);
+	g_bin_operand(g, op, left);
 	c_binop(&g.em, pika_to_c_binop(op));
-	g_expr(g, right);
+	g_bin_operand(g, op, right);
 	if (needs_parens) { e_c(&g.em, ')'); };
 };
 
