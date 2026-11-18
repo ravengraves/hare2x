@@ -5,9 +5,9 @@ Pika is a systems programming language derived from Hare, designed for **high-pe
 > Disclaimer, I build robots, so I made Pika to run Hare on embedded systems and supercomputers.
 
 ### Summary of Pika vs Hare:
-- Features retained: Nullable pointer safety, bounds checking, str handling, tagged unions, structs/unions/enums, fixed
+- Features retained: Nullable pointer safety, bounds checking, str handling, tagged unions, structs/enums, fixed
 arrays/slices
-- Types removed: rune, never, !T error types (except !void), tuples, function pointers
+- Types removed: rune, never, !T error types (except !void), tuples, function pointers, untagged unions
 - Control flow removed: Recursion, defer, labeled break/continue, for-each iterations, yield in if blocks, as type
 assertion, if/switch expressions
 - Memory features removed: alloc, free, append, insert, delete
@@ -58,6 +58,7 @@ Pika is not a general-purpose language. It deliberately sacrifices flexibility f
 | `char` | Ambiguous (C's char varies). Use `u8` explicitly. |
 | `!T` (error types) | Use tagged unions `(T \| ErrorType)` for explicit error handling. only !void is supported as a named error type. |
 | `(T, U)` (tuples) | Use named structs. Anonymous types hurt readability. |
+| `union { ... }` (untagged unions) | Reads memory as another type without a check. Use tagged unions `(T \| U)` with `match`, or a pointer cast for reinterpretation. |
 | `*fn(...) T` (function pointers) | Incompatible with Harvard architectures (GPUs, some MCUs). Use switch dispatch. |
 
 ### Control Flow Removed
@@ -198,7 +199,6 @@ void                  No value
 []T                   Slice (view, no growth)
 *[*]T                 Unbounded array pointer (C interop)
 struct { ... }        Structure
-union { ... }         Untagged union (memory reinterpretation)
 (T | U)               Tagged union (safe variant)
 enum { A, B = 1 }     Enumeration
 ```
@@ -380,7 +380,7 @@ Pika is implemented as a transpiler (`pika2c`) that converts Pika source to C11.
 - Fixed arrays with bounds checking
 - Slices with bounds checking
 - Unbounded array pointers without bounds checking
-- Structs, unions, tagged unions, enums
+- Structs, tagged unions, enums
 - Non-nullable and nullable pointers with safety checks
 - All control flow constructs
 - All operators
