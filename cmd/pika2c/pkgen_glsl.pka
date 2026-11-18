@@ -1531,27 +1531,30 @@ fn glsl_block(g: *codegen, n: *tnode) void = {
 	e_block_end(&g.em);
 };
 
+// The parser chains `else if`: the else part of an if is the next N_IF. Walk
+// the chain as g_if does; stopping after the first `else if` dropped every
+// branch that followed it.
 fn glsl_if(g: *codegen, n: *tnode) void = {
-	let cond = t_first_nn(n);
-	let then_block = t_next_nn(cond);
-	e_if(&g.em);
-	glsl_expr(g, cond);
-	e_paren_close_sp(&g.em);
-	glsl_block(g, then_block);
-	let else_part = then_block.next;
-	if (else_part != null) {
-		e_else(&g.em);
-		if (unwrap(else_part).kind == N_IF) {
-			e_if(&g.em);
-			let econd = t_first_nn(unwrap(else_part));
-			glsl_expr(g, econd);
-			e_paren_close_sp(&g.em);
-			let eblock = t_next_nn(econd);
-			glsl_block(g, eblock);
-			return;
+	let current: *tnode = n;
+	for (true) {
+		let cond = t_first_nn(current);
+		let then_block = t_next_nn(cond);
+		e_if(&g.em);
+		glsl_expr(g, cond);
+		e_paren_close_sp(&g.em);
+		glsl_block(g, then_block);
+		match (then_block.next) {
+		case let else_part: *tnode =>
+			e_else(&g.em);
+			if (else_part.kind == N_IF) {
+				current = else_part;
+			} else {
+				e_sp(&g.em);
+				glsl_block(g, else_part);
+				break;
+			};
+		case null => break;
 		};
-		e_sp(&g.em);
-		glsl_block(g, unwrap(else_part));
 	};
 };
 
