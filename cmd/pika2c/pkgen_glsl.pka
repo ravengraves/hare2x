@@ -1843,6 +1843,13 @@ fn glsl_emit_assign_expr(g: *codegen, expr: *tnode) void = {
 };
 
 fn glsl_let(g: *codegen, n: *tnode, with_semicolon: bool) void = {
+	// `static let` keeps its value from one call to the next. It was
+	// emitted as an ordinary local, which starts from its initializer in
+	// every call. A shader has no static storage to emit instead.
+	if ((n.flags & F_STATIC) != 0) {
+		glsl_err(g, n.ref,
+			"static let is not supported in GLSL: a shader has no static storage (pass the state as a parameter, or use a uniform)");
+	};
 	let child = t_first(n);
 	let ty: nullable *tnode = null;
 	let init: nullable *tnode = null;

@@ -1,0 +1,11 @@
+-T sycl
+// EXPECT: 7:13: error: static let is not supported in SYCL: device code cannot have a mutable static variable (keep the state in a buffer, or pass it through a pointer parameter)
+// A static local keeps its value between calls. The SYCL backend emitted it
+// as an ordinary local (`uint32_t calls = ...;`), so this function returned
+// 1 on every call, and pika2c exited 0. Lines are counted from the one after
+// the -T directive.
+fn next_id() u32 = {
+	static let calls: u32 = 0u32;
+	calls += 1u32;
+	return calls;
+};

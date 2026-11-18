@@ -366,6 +366,7 @@ Pika generates pure SYCL code that compiles for all backends via Intel DPC++:
 - 2D/3D not extensively tested (works, needs validation)
 
 ### Not Supported
+- `static let` (device code cannot have a mutable static variable; the transpiler rejects it)
 - Function pointers in kernels
 - Virtual functions
 - Exception handling in kernels

@@ -1927,6 +1927,14 @@ fn sycl_expr_impl(g: *codegen, n: *tnode) void = {
 // Variable declaration. A for-loop init clause is the same declaration
 // without the statement terminator.
 fn sycl_let(g: *codegen, n: *tnode, with_semicolon: bool) void = {
+	// `static let` keeps its value from one call to the next. It was
+	// emitted as an ordinary local, which starts from its initializer in
+	// every call, and SYCL has nothing to emit instead: device code may not
+	// have a mutable variable of static storage duration.
+	if ((n.flags & F_STATIC) != 0) {
+		sycl_err(g, n.ref,
+			"static let is not supported in SYCL: device code cannot have a mutable static variable (keep the state in a buffer, or pass it through a pointer parameter)");
+	};
 	let child = t_first(n);
 	let ty: nullable *tnode = null;
 	let init: nullable *tnode = null;
