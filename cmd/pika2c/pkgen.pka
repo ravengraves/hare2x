@@ -301,6 +301,78 @@ fn e_int_lit_wide(em: *emitter, n: *tnode, src: *[*]u8) void = {
 	};
 };
 
+// --- Codegen: Integer literals, from their digits ---
+// tnode.ival is the value of a literal, and printing it (e_i, e_hex) is
+// right in the native pika2c. pika2c compiled to JavaScript computes ival in
+// doubles and prints it with 32-bit bitwise operators: 0xffffffff came out
+// as 0xf, and 9223372036854775807 as 9223372036854778606. The functions
+// below print what e_hex and e_i print, from the source text of the literal
+// through int_lit_halves, which is exact in both.
+
+// Decimal digits of hi * 2^32 + lo. (The divisor is a variable with a type:
+// the JS backend emits `x / 10` as a division of doubles, and truncates
+// only when it knows that both operands are integers.)
+fn e_halves_dec(em: *emitter, hi_in: u64, lo_in: u64) void = {
+	let half: u64 = 4294967296;
+	let ten: u64 = 10;
+	let hi: u64 = hi_in;
+	let lo: u64 = lo_in;
+	let buf: [20]u8 = [0...];
+	let i = 20z;
+	for (true) {
+		// One step of the division by 10; cur is below 10 * 2^32
+		let cur: u64 = (hi % ten) * half + lo;
+		hi = hi / ten;
+		lo = cur / ten;
+		i -= 1;
+		buf[i] = ('0': u8) + (cur % ten): u8;
+		if (hi == 0 && lo == 0) { break; };
+	};
+	for (let j = i; j < 20; j += 1) {
+		e_c(em, buf[j]);
+	};
+};
+
+// The value of a literal in hex, as e_hex prints n.ival
+fn e_int_lit_hex(em: *emitter, n: *tnode, src: *[*]u8) void = {
+	let hi: u64 = 0;
+	let lo: u64 = 0;
+	if (n.ref.length == 0 || !int_lit_halves(n.ref, src, &hi, &lo)) {
+		e_hex(em, n.ival: u64);
+		return;
+	};
+	emit_s(em, "0x");
+	if (hi != 0) {
+		e_hex_half(em, hi, false);
+		e_hex_half(em, lo, true);
+	} else {
+		e_hex_half(em, lo, false);
+	};
+};
+
+// The value of a literal in decimal, as e_i prints n.ival: a literal of 2^63
+// or more as the negative number its bit pattern is as an i64.
+fn e_int_lit_dec(em: *emitter, n: *tnode, src: *[*]u8) void = {
+	let half: u64 = 4294967296;
+	let hi: u64 = 0;
+	let lo: u64 = 0;
+	if (n.ref.length == 0 || !int_lit_halves(n.ref, src, &hi, &lo)) {
+		e_i(em, n.ival);
+		return;
+	};
+	if (hi >= 2147483648) {
+		// 2^64 - value
+		e_c(em, '-');
+		hi = half - 1 - hi;
+		if (lo == 0) {
+			hi += 1;
+		} else {
+			lo = half - lo;
+		};
+	};
+	e_halves_dec(em, hi, lo);
+};
+
 // --- Codegen: Expressions ---
 fn type_is_ptr_uarr(ty: *tnode) bool = {
 	if (ty.kind != N_T_PTR) { return false; };

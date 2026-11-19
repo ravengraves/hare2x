@@ -1,0 +1,139 @@
+// pika_run_return_in_expr.pka - a return statement inside a match, if or
+// switch that is used as an expression leaves the function.
+//
+// The JS backend emits such an expression as an arrow function that is
+// called on the spot, and emitted the return as a JS return: it left the
+// arrow function, the expression had the value of the return, and the
+// function went on. pika2c is full of
+//
+//   let t: *tnode = match (get_expr_type(g, arr)) {
+//   case let ty: *tnode => yield ty;
+//   case null => return null;
+//   };
+//
+// so pika2c compiled to JS dereferenced null where the native one returned.
+// Also here: the binding of a case is assigned to.
+
+type color = enum { RED, GREEN, BLUE };
+
+let reached: i32 = 0;
+
+fn deref_or(p: nullable *i32, fallback: i32) i32 = {
+	let v: i32 = match (p) {
+	case let q: *i32 => yield *q;
+	case null => return fallback;
+	};
+	reached += 1;
+	return v + 1;
+};
+
+fn half_or(x: i32, fallback: i32) i32 = {
+	let h: i32 = if (x % 2 == 0) {
+		yield x / 2;
+	} else {
+		return fallback;
+	};
+	reached += 1;
+	return h;
+};
+
+fn weight(c: color) i32 = {
+	let w: i32 = switch (c) {
+	case color::RED => yield 1;
+	case color::GREEN => return -1;
+	case color::BLUE => yield 3;
+	};
+	reached += 1;
+	return w * 10;
+};
+
+// A return two expressions deep, and in an argument
+fn nested(p: nullable *i32, x: i32) i32 = {
+	let v: i32 = match (p) {
+	case let q: *i32 =>
+		let inner: i32 = if (*q > x) {
+			yield *q - x;
+		} else {
+			return -2;
+		};
+		yield inner;
+	case null => yield 0;
+	};
+	reached += 1;
+	return v;
+};
+
+// The binding of a case is a variable: it can be assigned to. (The JS
+// backend declared it const.)
+type shape = (i32 | f32);
+
+fn clamp_deref(p: nullable *i32, limit: i32) i32 = {
+	match (p) {
+	case let q: *i32 =>
+		let v = *q;
+		if (v > limit) { q = &limit; };
+		return *q;
+	case null => return 0;
+	};
+};
+
+fn widen(s: shape) i32 = {
+	match (s) {
+	case let i: i32 =>
+		i += 1;
+		return i;
+	case let f: f32 =>
+		f = f * 2.0f32;
+		return f: i32;
+	};
+};
+
+fn stop_at_null(p: nullable *i32, out: *i32) void = {
+	let v: i32 = match (p) {
+	case let q: *i32 => yield *q;
+	case null => return;
+	};
+	*out = v;
+};
+
+export fn main() void = {
+	let seven: i32 = 7;
+
+	reached = 0;
+	assert(deref_or(&seven, -1) == 8);
+	assert(reached == 1);
+	assert(deref_or(null, -1) == -1);
+	assert(reached == 1);
+
+	reached = 0;
+	assert(half_or(8, -1) == 4);
+	assert(half_or(7, -1) == -1);
+	assert(reached == 1);
+
+	reached = 0;
+	assert(weight(color::RED) == 10);
+	assert(weight(color::GREEN) == -1);
+	assert(weight(color::BLUE) == 30);
+	assert(reached == 2);
+
+	reached = 0;
+	assert(nested(&seven, 3) == 4);
+	assert(nested(&seven, 9) == -2);
+	assert(nested(null, 9) == 0);
+	assert(reached == 2);
+
+	assert(clamp_deref(&seven, 5) == 5);
+	assert(clamp_deref(&seven, 9) == 7);
+	assert(clamp_deref(null, 9) == 0);
+	let whole: i32 = 41;
+	let part: f32 = 2.5f32;
+	assert(widen(whole) == 42);
+	assert(widen(part) == 5);
+
+	let out: i32 = 0;
+	stop_at_null(&seven, &out);
+	assert(out == 7);
+	out = 1;
+	stop_at_null(null, &out);
+	assert(out == 1);
+};

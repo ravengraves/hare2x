@@ -1472,7 +1472,7 @@ fn sycl_expr_impl(g: *codegen, n: *tnode) void = {
 			emit_s(&g.em, "ULL");
 			return;
 		};
-		e_i(&g.em, n.ival);
+		e_int_lit_dec(&g.em, n, g.t.src);
 		return;
 	};
 	if (k == N_CHAR) {

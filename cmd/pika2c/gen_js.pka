@@ -24,6 +24,14 @@ function _pkAssert(cond, msg) {
     if (!cond) _pkAbort(msg || "assertion failed");
 }
 
+// A return statement inside a match, if or switch that is used as an
+// expression. Such an expression is an arrow function, and a return in it
+// would leave the arrow function instead of the function around it. The
+// value is thrown, and that function catches it and returns it.
+function _pkReturn(value) {
+    this.value = value;
+}
+
 function _pkUtf8Bytes(s) {
     if (s === null || s === undefined) return new Uint8Array(0);
     if (_pkHasBuf) return Buffer.from(String(s), "utf8");
@@ -175,6 +183,29 @@ function _pkPtrIndexSet(p, idx, v) {
         return v;
     }
     return _pkIdxSet(_pkPtrGet(p), idx, v);
+}
+
+// &a[idx]: a pointer to an element of an array or of a slice, checked like
+// _pkIdx. The pointer has the array as its base and the element as its
+// offset, which is what a pointer to an unbounded array is.
+function _pkIdxRef(arr, idx) {
+    if (arr && (arr._pkSlice || arr.__pika_slice)) {
+        if (idx < 0 || idx >= arr.len) _pkAbort("index out of bounds");
+        return _pkPtrFrom(arr.data, arr.off + idx);
+    }
+    if (arr && (arr._pkPtr || arr.__pika_ptr)) return _pkPtrIndexRef(arr, idx);
+    if (arr === null || arr === undefined) _pkAbort("null array");
+    if (idx < 0 || idx >= arr.length) _pkAbort("index out of bounds");
+    return _pkPtrFrom(arr, idx);
+}
+
+// &p[idx] where p points to an array. A pointer with a base, such as
+// (&a[0]): *[*]T, points at an element: p.get() is that element, not the
+// array, and the element wanted is idx further on in the base.
+function _pkPtrIndexRef(p, idx) {
+    if (p === null) _pkAbort("null pointer dereference");
+    if (p.base !== undefined) return _pkPtrFrom(p.base, p.offset + idx);
+    return _pkIdxRef(_pkPtrGet(p), idx);
 }
 
 function _pkPtrSlice(p, start, end) {

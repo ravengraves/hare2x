@@ -879,13 +879,13 @@ fn g_int(g: *codegen, n: *tnode) void = {
 	let src = g.t.src;
 	let r = n.ref;
 	if (r.length >= 2 && src[r.pos] == '0' && (src[r.pos + 1] == 'x' || src[r.pos + 1] == 'X')) {
-		e_hex(&g.em, n.ival: u64);
+		e_int_lit_hex(&g.em, n, src);
 	} else if (int_lit_is_wide(n, src)) {
 		// 2^63 or more: n.ival is negative (see int_lit_is_wide)
 		e_int_lit_wide(&g.em, n, src);
 		c_int_suffix(&g.em, C_SUFFIX_ULL);
 	} else {
-		e_i(&g.em, n.ival);
+		e_int_lit_dec(&g.em, n, src);
 	};
 };
 

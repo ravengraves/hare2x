@@ -1,7 +1,7 @@
 // pkgen_js.pka - Pika JavaScript generation (AST -> JS)
 
 fn js_emit_int(g: *codegen, n: *tnode) void = {
-	e_i(&g.em, n.ival);
+	e_int_lit_dec(&g.em, n, g.t.src);
 };
 
 fn js_emit_float(g: *codegen, n: *tnode) void = {
@@ -172,50 +172,31 @@ fn js_emit_addr(g: *codegen, expr: *tnode) void = {
 		return;
 	};
 	if (k == N_IDX) {
+		// The address of an element. What is indexed is an array, a slice,
+		// or a pointer to either, and a pointer does not always refer to the
+		// array itself: one made from the address of an element, such as
+		// `(&a[0]): *[*]T`, refers to that element and carries the array as
+		// its base. The inline form this used to emit,
+		//
+		//   _pkPtr(id, () => _pkPtrGet(__b)[__i], ..., _pkPtrGet(__b), __i)
+		//
+		// took what the pointer refers to for the array. For
+		// `&d.entries[i]` with entries: *[*]T it read property i of the
+		// first entry and gave a pointer to undefined. An element of a slice
+		// came out as a property of the slice object.
 		let arr_idx: *tnode = t_first_nn(expr);
 		let idx_idx: *tnode = t_next_nn(arr_idx);
 		let depth_idx = js_expr_ptr_depth(g, arr_idx);
-		let tmp_idx = js_tmp_next(g);
-		ef1_i(&g.em, "(() => { const __b%", tmp_idx);
-		js_emit_assign_expr(g, arr_idx);
-		ef1_i(&g.em, "; const __i%", tmp_idx);
-		js_emit_assign_expr(g, idx_idx);
-		emit_s(&g.em, "; return _pkPtr(_pkPtrIdx(");
-		js_emit_ptr_id_for_tmp(g, arr_idx, tmp_idx, depth_idx);
-		ef1_i(&g.em, ", __i%", tmp_idx);
-		emit_s(&g.em, "), () => ");
 		if (depth_idx > 0) {
-			let i_idx0: i64 = 0;
-			for (i_idx0 < depth_idx) { emit_s(&g.em, "_pkPtrGet("); i_idx0 += 1; };
-			ef1_i(&g.em, "__b%", tmp_idx);
-			i_idx0 = 0;
-			for (i_idx0 < depth_idx) { e_c(&g.em, ')'); i_idx0 += 1; };
+			emit_s(&g.em, "_pkPtrIndexRef(");
+			js_emit_ptr_index_base(g, arr_idx, depth_idx);
 		} else {
-			ef1_i(&g.em, "__b%", tmp_idx);
+			emit_s(&g.em, "_pkIdxRef(");
+			js_expr(g, arr_idx);
 		};
-		ef1_i(&g.em, "[__i%]", tmp_idx);
-		emit_s(&g.em, ", (v) => { ");
-		if (depth_idx > 0) {
-			let i_idx1: i64 = 0;
-			for (i_idx1 < depth_idx) { emit_s(&g.em, "_pkPtrGet("); i_idx1 += 1; };
-			ef1_i(&g.em, "__b%", tmp_idx);
-			i_idx1 = 0;
-			for (i_idx1 < depth_idx) { e_c(&g.em, ')'); i_idx1 += 1; };
-		} else {
-			ef1_i(&g.em, "__b%", tmp_idx);
-		};
-		ef1_i(&g.em, "[__i%] = v; }, ", tmp_idx);
-		if (depth_idx > 0) {
-			let i_idx2: i64 = 0;
-			for (i_idx2 < depth_idx) { emit_s(&g.em, "_pkPtrGet("); i_idx2 += 1; };
-			ef1_i(&g.em, "__b%", tmp_idx);
-			i_idx2 = 0;
-			for (i_idx2 < depth_idx) { e_c(&g.em, ')'); i_idx2 += 1; };
-		} else {
-			ef1_i(&g.em, "__b%", tmp_idx);
-		};
-		ef1_i(&g.em, ", __i%", tmp_idx);
-		emit_s(&g.em, "); })()");
+		emit_s(&g.em, ", ");
+		js_expr(g, idx_idx);
+		e_paren_close(&g.em);
 		return;
 	};
 	if (k == N_FLD) {
@@ -1248,14 +1229,32 @@ fn js_emit_size(g: *codegen, n: *tnode) void = {
 	e_i(&g.em, size_val);
 };
 
+// A match, if or switch used as an expression is emitted as an arrow
+// function that is called on the spot: `(() => { let __r; ...; return __r; })()`.
+// A `return` statement in one of its arms has to leave the Pika function,
+// not the arrow function. Emitted as a JS return it did the latter:
+//
+//   let t: *tnode = match (get_expr_type(g, arr)) {
+//   case let ty: *tnode => yield ty;
+//   case null => return null;
+//   };
+//
+// went on with t == null. Inside these arrow functions a return throws its
+// value (_pkReturn), and js_fn makes the function catch and return it.
+let js_expr_fn_depth: i64 = 0;
+let js_fn_throws_return: bool = false;
+
 fn js_match_expr(g: *codegen, n: *tnode) void = {
 	emit_s(&g.em, "(() => { let __r; ");
+	js_expr_fn_depth += 1;
 	js_match(g, n);
+	js_expr_fn_depth -= 1;
 	emit_s(&g.em, "return __r; })()");
 };
 
 fn js_if_expr(g: *codegen, n: *tnode) void = {
 	emit_s(&g.em, "(() => { let __r; ");
+	js_expr_fn_depth += 1;
 	let if_cur: *tnode = n;
 	for (true) {
 		let if_cond: *tnode = t_first_nn(if_cur);
@@ -1277,12 +1276,14 @@ fn js_if_expr(g: *codegen, n: *tnode) void = {
 		case null => break;
 		};
 	};
+	js_expr_fn_depth -= 1;
 	e_nl(&g.em);
 	emit_s(&g.em, "return __r; })()");
 };
 
 fn js_switch_expr(g: *codegen, n: *tnode) void = {
 	emit_s(&g.em, "(() => { let __r; ");
+	js_expr_fn_depth += 1;
 	let switch_val: *tnode = t_first_nn(n);
 	let case_total = case_value_total(n);
 	let has_default = case_has_default(n);
@@ -1315,6 +1316,7 @@ fn js_switch_expr(g: *codegen, n: *tnode) void = {
 		e_dedent(&g.em);
 		switch_case_node = switch_case.next;
 	};
+	js_expr_fn_depth -= 1;
 	e_block_end(&g.em);
 	e_nl(&g.em);
 	emit_s(&g.em, "return __r; })()");
@@ -1392,7 +1394,10 @@ fn js_match(g: *codegen, n: *tnode) void = {
 					err_bref(bind.ref, g.t.src, g.t.src_len,
 						"match binding shadows global/function name");
 				};
-				emit_s(&g.em, "const ");
+				// `let`: the binding of a case is a variable, and can be
+				// assigned to. As a const, `case let ty: *tnode => ...
+				// ty = unwrap(resolved);` threw a TypeError.
+				emit_s(&g.em, "let ");
 				js_emit_name(g, bind.ref);
 				js_emit_assign_expr(g, val);
 				emit_s(&g.em, ".val");
@@ -1477,7 +1482,8 @@ fn js_match_nullable(g: *codegen, n: *tnode, val: *tnode) void = {
 					"match binding shadows global/function name");
 			};
 			let bind_type: *tnode = t_first_nn(binding);
-			emit_s(&g.em, "const ");
+			// `let`, not const: see the binding of a tagged case
+			emit_s(&g.em, "let ");
 			js_emit_name(g, binding.ref);
 			e_assign(&g.em);
 			if (use_temp) {
@@ -1731,19 +1737,27 @@ fn js_stmt(g: *codegen, n: *tnode) void = {
 	};
 	if (k == N_RET) {
 		let ret_val = t_first(n);
+		// Inside an expression's arrow function: see js_match_expr
+		let ret_thrown = js_expr_fn_depth > 0;
+		if (ret_thrown) {
+			js_fn_throws_return = true;
+			emit_s(&g.em, "throw new _pkReturn(");
+		};
 		if (ret_val != null) {
-			emit_s(&g.em, "return ");
+			if (!ret_thrown) { emit_s(&g.em, "return "); };
 			if (g.cur_ret_type != null &&
 				js_emit_tagged_wrap(g, unwrap(g.cur_ret_type), unwrap(ret_val))) {
 				void;
 			} else {
 				js_expr_expected(g, unwrap(ret_val), g.cur_ret_type);
 			};
-			e_stmt_end(&g.em);
+		} else if (ret_thrown) {
+			emit_s(&g.em, "undefined");
 		} else {
 			emit_s(&g.em, "return");
-			e_stmt_end(&g.em);
 		};
+		if (ret_thrown) { e_paren_close(&g.em); };
+		e_stmt_end(&g.em);
 		return;
 	};
 	if (k == N_IF) {
@@ -2110,6 +2124,26 @@ fn js_fn_name(g: *codegen, n: *tnode) void = {
 
 fn js_fn(g: *codegen, n: *tnode) void = {
 	if ((n.flags & F_EXTERN) != 0) { return; };
+	// A function with a return inside an expression (js_match_expr) has to
+	// catch the value that return throws. Whether it has one is known when
+	// its body has been emitted; it is then emitted again with the catch.
+	let start_len = g.em.buf.length;
+	let start_indent = g.em.indent;
+	let start_at_line_start = g.em.at_line_start;
+	let start_match_tmp = g.match_tmp;
+	js_expr_fn_depth = 0;
+	js_fn_throws_return = false;
+	js_fn_emit(g, n, false);
+	if (js_fn_throws_return) {
+		g.em.buf.length = start_len;
+		g.em.indent = start_indent;
+		g.em.at_line_start = start_at_line_start;
+		g.match_tmp = start_match_tmp;
+		js_fn_emit(g, n, true);
+	};
+};
+
+fn js_fn_emit(g: *codegen, n: *tnode, catch_return: bool) void = {
 	g.cur_fn = n.ref;
 	vars_clear(g);
 	dict_clear(&g.static_vars);
@@ -2125,7 +2159,11 @@ fn js_fn(g: *codegen, n: *tnode) void = {
 		err_bref(n.ref, g.t.src, g.t.src_len,
 			"function with return type must return a value");
 	};
+	if (catch_return) { emit_s(&g.em, "{ try "); };
 	js_block(g, body);
+	if (catch_return) {
+		emit_s(&g.em, " catch (__e) { if (__e instanceof _pkReturn) return __e.value; throw __e; } }");
+	};
 	e_nl(&g.em);
 	e_nl(&g.em);
 };
