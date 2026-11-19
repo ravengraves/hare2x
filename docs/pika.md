@@ -163,6 +163,18 @@ let arr: [_]i32 = [1, 2, 3, 4];
 let x = arr[10];  // Runtime abort: slice or array access out of bounds
 ```
 
+Slicing is checked as well. `a[lo..hi]` requires `lo <= hi` and `hi <= len(a)`;
+an omitted bound is `0` or `len(a)`. The limit is the length, not the capacity:
+a slice of a slice cannot reach past the end of the slice it was taken from.
+A pointer to an unbounded array (`*[*]T`) has no length, so only `lo <= hi` is
+checked.
+
+```pika
+let hi: size = 9;
+let s = arr[1..hi];  // Runtime abort: slice or array access out of bounds
+let t = arr[1..9];   // Compile error: literal bounds are checked by pika2c
+```
+
 ### No Recursion
 
 Direct recursion is detected at compile time; indirect recursion should be avoided.

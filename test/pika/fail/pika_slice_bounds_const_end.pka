@@ -1,0 +1,10 @@
+// EXPECT: 8:10: error: slice bounds out of range: end is greater than the length of the array
+// When the length of the array and the bounds are literals, the bounds are
+// checked here and not at run time. `a[1..5]` of a [4]i32 was emitted as a
+// slice of four elements, one past the array.
+export fn main() void = {
+	let a: [4]i32 = [1, 2, 3, 4];
+	let ok = a[1..4];
+	let s = a[1..5];
+	assert(len(ok) == 3 && len(s) == 4);
+};

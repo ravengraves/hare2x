@@ -121,11 +121,22 @@ run_runtime_test() {
         return
     fi
 
-    if "$binfile" 2>/dev/null; then
+    if "$binfile" 2> "$TMPDIR/${name}.abort"; then
         fail "should have aborted"
-    else
-        pass
+        return
     fi
+
+    # A test can name what the abort has to say in a line
+    # "// EXPECT-ABORT: <text>", for example the position and the message:
+    # "<stdin>:9:10: slice or array access out of bounds". The handler of
+    # lib/pika/rt_cstd.c prints "abort at <file>:<line>:<col>: <message>".
+    local expect
+    expect=$(sed -n 's|^// EXPECT-ABORT: ||p' "$file" | head -n 1)
+    if [ -n "$expect" ] && ! grep -qF -- "$expect" "$TMPDIR/${name}.abort"; then
+        fail "expected abort: $expect"
+        return
+    fi
+    pass
 }
 
 echo "=== pika2c  Success Tests ===" && echo
@@ -151,13 +162,16 @@ done
 echo && echo "=== pika2c  Compile-Time Fail Tests ===" && echo
 for f in test/pika/fail/*.pka; do
     if [ -f "$f" ]; then
-        case "$(basename "$f")" in runtime_*) continue;; esac
+        case "$(basename "$f")" in runtime_*|pika_runtime_*) continue;; esac
         run_fail_test "$(basename ${f%.pka})" "$f"
     fi
 done
 
+# runtime_*.pka are also run by the hare2c suites. pika_runtime_*.pka abort
+# only when compiled by pika2c (hare2c does not check slicing), and the
+# hare2c suites skip them like every other *pika* fail test.
 echo && echo "=== pika2c  Runtime Fail Tests ===" && echo
-for f in test/pika/fail/runtime_*.pka; do
+for f in test/pika/fail/runtime_*.pka test/pika/fail/pika_runtime_*.pka; do
     [ -f "$f" ] && run_runtime_test "$(basename ${f%.pka})" "$f"
 done
 

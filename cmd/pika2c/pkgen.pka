@@ -605,6 +605,20 @@ fn type_eq(g: *codegen, a: *tnode, b: *tnode) bool = {
 	return true;
 };
 
+// Source position of an expression whose node has no token of its own (an
+// index, a slicing): the first token below it, following first children.
+// (node_ref_first pushes all children of a node on a 64-entry stack and
+// aborts on a longer block.)
+fn node_ref_down(n: *tnode) bref = {
+	let cur: *tnode = n;
+	for (bref_is_empty(cur.ref)) {
+		let child = t_first(cur);
+		if (child == null) { break; };
+		cur = unwrap(child);
+	};
+	return cur.ref;
+};
+
 fn node_ref_first(root: *tnode) bref = {
 	let stack: [64]uintptr = [0...];
 	let top: size = 0;
@@ -916,6 +930,11 @@ fn get_expr_type(g: *codegen, n: *tnode) nullable *tnode = {
 			// Create slice type from array element type
 			if (result != null) {
 				let at: *tnode = unwrap(result);
+				// `type ints = []i32;`: what is sliced is the slice
+				match (resolve_alias_type(g, at)) {
+				case let at_resolved: *tnode => at = at_resolved;
+				case null => void;
+				};
 				if (at.kind == N_T_ARR || at.kind == N_T_UARR) {
 					// Array slicing: result is slice of element type
 					let arr_slice_ty = t_new(g.t, N_T_SLICE);
@@ -932,11 +951,24 @@ fn get_expr_type(g: *codegen, n: *tnode) nullable *tnode = {
 					// Slice slicing: result is same slice type
 					result = at;
 				} else if (at.kind == N_T_PTR) {
-					// Check for pointer to unbounded array (*[*]T)
-					let uarr_inner = t_first(at);
-					if (uarr_inner != null && unwrap(uarr_inner).kind == N_T_UARR) {
-						let uarr: *tnode = unwrap(uarr_inner);
-						let uarr_elem = t_first(uarr);
+					// A pointer to an unbounded array (*[*]T), to an array
+					// (*[N]T) or to a slice (*[]T): slicing goes through the
+					// pointer and gives a slice of the elements.
+					let pointee: *tnode = at;
+					for (pointee.kind == N_T_PTR) {
+						match (t_first(pointee)) {
+						case let pointee_inner: *tnode => pointee = pointee_inner;
+						case null => break;
+						};
+						match (resolve_alias_type(g, pointee)) {
+						case let pointee_resolved: *tnode => pointee = pointee_resolved;
+						case null => break;
+						};
+					};
+					if (pointee.kind == N_T_SLICE) {
+						result = pointee;
+					} else if (pointee.kind == N_T_UARR || pointee.kind == N_T_ARR) {
+						let uarr_elem = t_first(pointee);
 						if (uarr_elem != null) {
 							let uarr_slice_ty = t_new(g.t, N_T_SLICE);
 							let uarr_e: *tnode = unwrap(uarr_elem);

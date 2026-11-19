@@ -158,10 +158,14 @@ function _pkPtrSet(p, v) {
     return p.set(v);
 }
 
+// A pointer with a base points into an array, at an offset, and is used as
+// a pointer to an unbounded array: no length to check against. A pointer
+// without one refers to a whole array or slice (&a, &s), which is indexed and
+// sliced with the checks of the array or slice itself.
 function _pkPtrIndex(p, idx) {
     if (p === null) _pkAbort("null pointer dereference");
     if (p.base !== undefined) return p.base[p.offset + idx];
-    return _pkPtrGet(p)[idx];
+    return _pkIdx(_pkPtrGet(p), idx);
 }
 
 function _pkPtrIndexSet(p, idx, v) {
@@ -170,23 +174,17 @@ function _pkPtrIndexSet(p, idx, v) {
         p.base[p.offset + idx] = v;
         return v;
     }
-    _pkPtrGet(p)[idx] = v;
-    return v;
+    return _pkIdxSet(_pkPtrGet(p), idx, v);
 }
 
 function _pkPtrSlice(p, start, end) {
     if (p === null) _pkAbort("null pointer dereference");
+    if (p.base === undefined) return _pkSlice(_pkPtrGet(p), start, end);
     if (end === undefined) _pkAbort("unbounded slice requires end index");
-    let base = p.base;
-    let off = p.offset || 0;
-    if (base === undefined) {
-        base = _pkPtrGet(p);
-        off = 0;
-    }
     const s = start === undefined ? 0 : start;
     if (end < s) _pkAbort("slice bounds");
     const len = end - s;
-    return _pkSliceMake(base, off + s, len, len);
+    return _pkSliceMake(p.base, p.offset + s, len, len);
 }
 
 const _pkStaticEntries = [];

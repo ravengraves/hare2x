@@ -1,0 +1,37 @@
+// pika_run_slice_nested.pka - slicing and slice elements inside one another
+// and in the places an expression can stand: a slice of an array field of a
+// slice element, a slice of a slice of a slice, an index computed from a
+// slice, conditions and arguments.
+type row = struct { data: [4]i32, n: size };
+let calls: i32 = 0;
+fn next(v: size) size = { calls += 1; return v; };
+
+fn total(items: []i32) i32 = {
+	let t: i32 = 0;
+	for (let i = 0z; i < len(items); i += 1) { t += items[i]; };
+	return t;
+};
+
+export fn main() void = {
+	let rows: [2]row = [row { data = [1, 2, 3, 4], n = 2 }, row { data = [5, 6, 7, 8], n = 3 }];
+	let rs: []row = rows[0..2];
+	// An array field of a slice element, sliced: the element is evaluated once
+	calls = 0;
+	let part = rs[next(1)].data[next(1)..rs[1].n];
+	assert(calls == 2 && total(part) == 13);
+	// A slice of a slice of a slice, and an index into the result
+	let a: [8]i32 = [1, 2, 3, 4, 5, 6, 7, 8];
+	let lo: size = 1;
+	assert(a[lo..][lo..][lo..7 - 2 * lo][1] == 5);
+	// The index of an array computed from a slice
+	let b: [3]i32 = [10, 20, 30];
+	let idxs: []size = [0, 2, 1];
+	assert(b[idxs[1]] == 30);
+	// if / for / while conditions, a return value and an argument
+	let s: []i32 = a[2..6];
+	let n = 0z;
+	for (s[n] < 5) { n += 1; };
+	assert(n == 2);
+	if (s[lo..][0] == 4 && total(s[..lo]) == 3) { n += 10; };
+	assert(n == 12);
+};

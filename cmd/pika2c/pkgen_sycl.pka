@@ -1441,17 +1441,9 @@ fn sycl_emit_struct_lit(g: *codegen, n: *tnode) void = {
 	e_c(&g.em, '}');
 };
 
-// Source position for an error about a node that has no token of its own:
-// the first token below it, following first children. (node_ref_first pushes
-// all children of a node on a 64-entry stack and aborts on a longer block.)
+// Source position for an error about a node that has no token of its own
 fn sycl_node_ref(n: *tnode) bref = {
-	let cur: *tnode = n;
-	for (bref_is_empty(cur.ref)) {
-		let child = t_first(cur);
-		if (child == null) { break; };
-		cur = unwrap(child);
-	};
-	return cur.ref;
+	return node_ref_down(n);
 };
 
 // Base of a postfix operator ([], ., ->). A cast is emitted as `(T)(x)` and

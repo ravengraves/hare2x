@@ -982,6 +982,15 @@ fn g_un(g: *codegen, n: *tnode) void = {
 	if (op == TK_AMP && inner.kind == N_IDX) {
 		let arr = t_first_nn(inner);
 		let idx = t_next_nn(arr);
+		let seq = g_seq_of(g, arr);
+		if (seq.kind == N_T_SLICE) {
+			// g_idx emits the element of a slice as a checked lvalue. This
+			// used to be `((s) + (i))`: a struct plus an integer.
+			emit_s(&g.em, "(&");
+			g_idx(g, inner);
+			e_c(&g.em, ')');
+			return;
+		};
 		match (get_array_size(g, arr)) {
 		case let sz: *tnode =>
 			let lc = pos_to_line_col(idx.ref.pos, g.t.src, g.t.src_len);
@@ -996,7 +1005,20 @@ fn g_un(g: *codegen, n: *tnode) void = {
 			emit_s(&g.em, ",0),(void)0):(void)0)), (");
 		case null => emit_s(&g.em, "((");
 		};
-		g_expr(g, arr);
+		if (seq.kind == N_T_ARR && seq.ptrs > 0) {
+			// arr points to the array. `(p) + (i)` is the address of the
+			// i-th array after it, not of an element; go by a pointer to the
+			// first element.
+			e_c(&g.em, '(');
+			match (t_first(unwrap(seq.ty))) {
+			case let elem: *tnode => g_type(g, elem);
+			case null => void;
+			};
+			emit_s(&g.em, "*)");
+			g_emit_deref(g, arr, seq.ptrs - 1);
+		} else {
+			g_expr(g, arr);
+		};
 		emit_s(&g.em, ") + (");
 		g_expr(g, idx);
 		emit_s(&g.em, "))");

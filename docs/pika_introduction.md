@@ -266,7 +266,8 @@ export fn main() void = {
 **Overview**  
 Arrays (`[N]T` and `[_]T`) are fixed-size values. Slices (`[]T`) are views into
 arrays (or other slices). Indexing arrays and slices is bounds-checked at
-runtime: out-of-range access aborts.
+runtime: out-of-range access aborts. So is slicing: `a[lo..hi]` aborts unless
+`lo <= hi` and `hi <= len(a)`.
 
 **Description**  
 The standard pattern is: keep data in an array, take slices of it to pass into

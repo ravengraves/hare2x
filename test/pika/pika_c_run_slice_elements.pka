@@ -1,0 +1,71 @@
+// pika_c_run_slice_elements.pka - an element of a slice is an lvalue that
+// is checked once: a compound assignment, the address of an element, an
+// element in the after clause of a for loop. The C backend emitted the
+// element as the right operand of a comma, which cannot be stored to, and
+// the address as `((s) + (i))`; `&p[i]` through a pointer to an array was
+// the address of the i-th array.
+//
+// C backend only (test_pika_js.js skips pika_c_*): the JS backend evaluates
+// the index of a compound assignment twice, cannot take the address of an
+// element of a slice, and does not index a slice whose type is an alias.
+type ints = []i32;
+type pair = struct { a: i32, b: i32 };
+
+let calls: i32 = 0;
+
+fn next(v: size) size = {
+	calls += 1;
+	return v;
+};
+
+fn first(p: *i32) i32 = {
+	return *p;
+};
+
+export fn main() void = {
+	let a: [6]i32 = [10, 20, 30, 40, 50, 60];
+	let s: []i32 = a[1..4];
+
+	// A compound assignment evaluates the index once
+	calls = 0;
+	s[next(1)] += 1;
+	assert(calls == 1 && a[2] == 31);
+	calls = 0;
+	s[next(1)] -= 1;
+	assert(calls == 1 && a[2] == 30);
+
+	// The address of an element of a slice
+	let ps = &s[2];
+	assert(*ps == 40);
+	*ps = 41;
+	assert(a[3] == 41);
+	assert(first(&s[0]) == 20);
+	calls = 0;
+	let pn = &s[next(1)];
+	assert(calls == 1 && *pn == 30);
+
+	// The address of an element through a pointer to the array
+	let pa: *[6]i32 = &a;
+	let pe = &pa[4];
+	assert(*pe == 50);
+	*pe = 51;
+	assert(a[4] == 51);
+
+	// A slice type behind an alias
+	let named: ints = a[0..3];
+	assert(named[1] == 20);
+	named[1] = 21;
+	assert(a[1] == 21);
+	let part = named[1..];
+	assert(len(part) == 2 && part[0] == 21);
+
+	// A for loop that stores through a slice in its after clause
+	let total: i32 = 0;
+	let counts: [2]i32 = [0, 0];
+	let cs: []i32 = counts[0..2];
+	for (let i = 0z; i < 3; cs[0] += 1) {
+		i += 1;
+		total += 1;
+	};
+	assert(total == 3 && counts[0] == 3);
+};

@@ -1,0 +1,11 @@
+// EXPECT-ABORT: <stdin>:9:10: slice or array access out of bounds
+// Slicing is checked: the end of a slice of an array is at most its length.
+// This gave a slice of seven elements of a [4]i32.
+export fn _main() void = {
+	let a: [4]i32 = [1, 2, 3, 4];
+	let lo: size = 2;
+	let hi: size = 9;
+	let ok = a[lo..4];
+	let s = a[lo..hi];
+	assert(len(ok) == 2 && len(s) == 7);
+};

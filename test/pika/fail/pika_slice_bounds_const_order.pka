@@ -1,0 +1,9 @@
+// EXPECT: 7:10: error: slice bounds out of range: start is greater than end
+// `raw[3..1]` was emitted as a slice of 2^64 - 2 elements. An unbounded
+// array has no length, but the start is at most the end.
+export fn main() void = {
+	let a: [4]i32 = [1, 2, 3, 4];
+	let raw: *[*]i32 = &a: *[*]i32;
+	let s = raw[3..1];
+	assert(len(s) > 4);
+};
