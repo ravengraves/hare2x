@@ -1,0 +1,77 @@
+// Slice operations in functions that a kernel calls. A checked operation
+// reports a failure through the error accessor of the kernel, so a function
+// that has one takes the accessor as a parameter, and so do its callers.
+// Only assert and abort were counted: a function that read or stored a slice
+// element, or sliced, was emitted with an empty argument in its place,
+// `psycl_slice_at(data, i, /*no_error*/, 22, 14)`, and did not compile.
+//
+// The harness launches one work item per case and expects the line and
+// column of the failing index or slice expression, as they stand below:
+// keep the functions where they are, or update the table in
+// 088_helper_slice_checks.c.
+
+// An element read is the only checked operation here
+fn elem(data: []u32, i: size) u32 = {
+	return data[i];
+};
+
+// Calls only: one and two levels above the function that fails
+fn first(data: []u32) u32 = {
+	return elem(data, 0z);
+};
+
+fn twice_first(data: []u32) u32 = {
+	return first(data) + first(data);
+};
+
+// An element store in a function that returns a value
+fn store(data: []u32, i: size, v: u32) u32 = {
+	data[i] = v;
+	return v;
+};
+
+fn bump(data: []u32, i: size) void = {
+	data[i] += 1u32;
+};
+
+// Slicing, and calls of a function that takes the accessor
+fn sum_window(data: []u32, lo: size, hi: size) u32 = {
+	let w = data[lo..hi];
+	return elem(w, 0z) + elem(w, len(w) - 1z);
+};
+
+// An array index is not checked and needs no accessor
+fn pick(i: size) u32 = {
+	let table: [4]u32 = [1u32, 2u32, 3u32, 4u32];
+	return table[i % 4z];
+};
+
+#[kernel] fn helper_slice_checks(
+	idx: sycl::id1,
+	#[global] #[read] input: *[*]u32,
+	#[global] #[write] output: *[*]u32,
+	N: size
+) void = {
+	let i = idx[0];
+	if (i < N) {
+		let which = input[0];
+		let a: [4]u32 = [10u32, 20u32, 30u32, 40u32];
+		let s: []u32 = a[0..4];
+		let bad: size = 100z;
+		let view: size = 4z;
+		let wr: size = 1z;
+		let bp: size = 2z;
+		let lo: size = 1z;
+		let hi: size = 3z;
+		if (which == 1u32) { view = 0z; };
+		if (which == 2u32) { wr = bad; };
+		if (which == 3u32) { bp = bad; };
+		if (which == 4u32) { hi = bad; };
+		if (which == 5u32) { lo = 4z; };
+		let t = twice_first(s[0..view]);
+		let u = store(s, wr, 7u32);
+		bump(s, bp);
+		let v = sum_window(s, lo, hi);
+		output[i] = t + u + v + pick(input[1]: size);
+	};
+};

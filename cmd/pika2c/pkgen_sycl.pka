@@ -99,7 +99,11 @@ fn sycl_fn_body_may_fail(fn_node: *tnode) bool = {
 	for (top > 0) {
 		top -= 1;
 		let node: *tnode = sycl_scan_stack[top]: *tnode;
-		if (node.kind == N_ASSERT || node.kind == N_ABORT) {
+		// assert and abort report a failure, and so does every slicing
+		// expression (psycl_slice_make_ptr, psycl_slice_make_acc). An index
+		// reports one only if what it indexes is a slice, which the tree
+		// alone does not say: sycl_emit_device_functions finds those.
+		if (node.kind == N_ASSERT || node.kind == N_ABORT || node.kind == N_SLICE) {
 			return true;
 		};
 		let child = t_first(node);
@@ -168,7 +172,11 @@ fn sycl_collect_device_functions(g: *codegen, unit: *tnode) void = {
 		sycl_fn_list[i].needs_error = sycl_fn_list[i].may_fail;
 	};
 
-	// Propagate through call graph
+	sycl_propagate_needs_error(g);
+};
+
+// A function that calls one that takes the error accessor takes it too
+fn sycl_propagate_needs_error(g: *codegen) void = {
 	let changed = true;
 	for (changed) {
 		changed = false;
@@ -197,7 +205,12 @@ fn sycl_err(g: *codegen, r: bref, msg: str) void = {
 	err_bref(at, g.t.src, g.t.src_len, msg);
 };
 
+// True while the device functions are emitted a second time (see
+// sycl_emit_device_functions): the first time has printed the warnings.
+let sycl_warn_muted: bool = false;
+
 fn sycl_warn(g: *codegen, r: bref, msg: str) void = {
+	if (sycl_warn_muted) { return; };
 	warn_bref(r, g.t.src, g.t.src_len, msg);
 };
 
@@ -956,17 +969,66 @@ fn sycl_emit_device_function(g: *codegen, fn_node: *tnode) void = {
 	e_nl(&g.em);
 };
 
+// Emit non-kernel functions as inline device functions.
+//
+// A function that can report a failure takes the error accessor as its last
+// parameter, and so does every function that calls it.
+// sycl_collect_device_functions has marked the functions that assert, abort
+// or slice. Reading and storing an element of a slice is checked as well
+// (psycl_slice_at, psycl_slice_ptr), but only the type of what is indexed
+// tells that from an index of an array, and the types of locals are known
+// while the function is emitted. Such a function was emitted without the
+// parameter and with an empty argument where the accessor belongs:
+// `psycl_slice_at(bytes, i, /*no_error*/, 12, 15)`.
+//
+// So the emitter says what it needs: sycl_emit_error_ref records a request
+// made by a function that has no accessor. That function is marked, its
+// callers with it, and the device functions are emitted again from the
+// start. A source without such a function is emitted once, as before.
 fn sycl_emit_device_functions(g: *codegen, unit: *tnode) void = {
-	let decl_opt = t_first(unit);
-	for (decl_opt != null) {
-		let decl = unwrap(decl_opt);
-		// Emit non-kernel functions as inline device functions
-		if (decl.kind == N_FN && !sycl_is_kernel_fn(decl, g.t.src)) {
-			sycl_emit_device_function(g, decl);
-			e_nl(&g.em);
+	let start_len = g.em.buf.length;
+	let start_indent = g.em.indent;
+	let start_at_line_start = g.em.at_line_start;
+	let start_match_tmp = g.match_tmp;
+	sycl_in_device_fn = true;
+	for (let pass = 0z; true; pass += 1) {
+		let marked = false;
+		let decl_opt = t_first(unit);
+		for (decl_opt != null) {
+			let decl = unwrap(decl_opt);
+			if (decl.kind == N_FN && !sycl_is_kernel_fn(decl, g.t.src)) {
+				sycl_error_ref_missed = false;
+				sycl_emit_device_function(g, decl);
+				e_nl(&g.em);
+				if (sycl_error_ref_missed) {
+					match (sycl_fn_find(decl.ref, g.t.src)) {
+					case let info: *sycl_fn_info =>
+						(*info).may_fail = true;
+						(*info).needs_error = true;
+						marked = true;
+					case null =>
+						sycl_err(g, decl.ref, "internal error: device function is not registered");
+					};
+				};
+			};
+			decl_opt = decl.next;
 		};
-		decl_opt = decl.next;
+		if (!marked) { break; };
+		// Every pass that comes back here has given the accessor to a
+		// function that did not have it
+		if (pass > sycl_fn_count) {
+			abort("internal error: error accessor propagation does not settle");
+		};
+		sycl_propagate_needs_error(g);
+		g.em.buf.length = start_len;
+		g.em.indent = start_indent;
+		g.em.at_line_start = start_at_line_start;
+		g.match_tmp = start_match_tmp;
+		sycl_warn_muted = true;
 	};
+	sycl_warn_muted = false;
+	sycl_in_device_fn = false;
+	sycl_error_ref_missed = false;
 };
 
 // ============================================================================
@@ -1705,7 +1767,7 @@ fn sycl_expr_impl(g: *codegen, n: *tnode) void = {
 		};
 		if (needs_error) {
 			el_sep(&args_el);
-			sycl_emit_error_ref(g);
+			sycl_emit_error_ref(g, func.ref.pos);
 		};
 		e_c(&g.em, ')');
 		return;
