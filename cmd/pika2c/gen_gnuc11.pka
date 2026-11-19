@@ -868,6 +868,13 @@ fn g_size(g: *codegen, n: *tnode) void = {
 	e_c(&g.em, ')');
 };
 
+// The digits of an integer literal. n.ref is the literal without its type
+// suffix: the parser cuts the suffix off and puts the literal in a cast to
+// the type it names (p_primary), so `164i64` arrives here as `164` inside
+// `((int64_t)...)`. The text of n.ref therefore says nothing about the type.
+// This function used to look for i64, u64 and z at its end anyway; the z and
+// the u could never be there, and "ends in 64" was true of the digits of
+// 164, 0x64 and 0o164, which all came out with an LL suffix.
 fn g_int(g: *codegen, n: *tnode) void = {
 	let src = g.t.src;
 	let r = n.ref;
@@ -877,18 +884,8 @@ fn g_int(g: *codegen, n: *tnode) void = {
 		// 2^63 or more: n.ival is negative (see int_lit_is_wide)
 		e_int_lit_wide(&g.em, n, src);
 		c_int_suffix(&g.em, C_SUFFIX_ULL);
-		return;
 	} else {
 		e_i(&g.em, n.ival);
-	};
-	if (r.length >= 2 && src[r.pos + r.length - 1] == 'z') {
-		c_int_suffix(&g.em, C_SUFFIX_UL);
-	} else if (r.length >= 3 && src[r.pos + r.length - 2] == '6' && src[r.pos + r.length - 1] == '4') {
-		if (src[r.pos + r.length - 3] == 'u') {
-			c_int_suffix(&g.em, C_SUFFIX_ULL);
-		} else {
-			c_int_suffix(&g.em, C_SUFFIX_LL);
-		};
 	};
 };
 

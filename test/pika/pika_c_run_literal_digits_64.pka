@@ -1,0 +1,64 @@
+// pika_c_run_literal_digits_64.pka - the digits of a literal are not its
+// type suffix. The C backend looked for i64 at the end of a literal after the
+// parser had cut the suffix off, found "64" at the end of the digits of 164,
+// 0x64 and 0o164, and wrote them as 164LL, 0x64LL and 116LL. A long long
+// constant widens the arithmetic it takes part in: a u32 no longer wrapped.
+//
+// C backend only (test_pika_js.js skips pika_c_*): the JS backend has no
+// integer types, and a u32 does not wrap there.
+
+def STEP: u32 = 164;
+def MASK: u32 = 0xff64;
+
+fn bump(x: u32) u32 = {
+	return x + 264;
+};
+
+export fn main() void = {
+	let top: u32 = 4294967295;
+
+	// Decimal, hex, octal and with a separator: the sum wraps to a u32
+	assert(top + 164 == 163);
+	assert(top + 0x64 == 99);
+	assert(top + 0o164 == 115);
+	assert(top + 1_64 == 163);
+	assert(top + 1064 < top);
+	assert((top * 164) / 164 != top);
+	assert(top - 164 + 264 == 99);
+
+	// A constant, an argument, a compound assignment
+	assert(top + STEP == 163);
+	assert(top + (MASK & 0xf64) < top);
+	assert(bump(top) == 263);
+	let acc: u32 = top;
+	acc += 464;
+	assert(acc == 463);
+
+	// The left operand of a comparison of two u32 values
+	let small: u32 = 3;
+	assert(small - 164 > small);
+	assert(small - 0x1064 > small);
+
+	// Digits that end in 8, 16 and 32 were never taken for a suffix
+	assert(top + 108 == 107);
+	assert(top + 116 == 115);
+	assert(top + 132 == 131);
+	assert(top + 0x16 == 21);
+	assert(top + 0o32 == 25);
+
+	// A literal with the suffix is a 64-bit value and does not wrap
+	assert((top: u64) + 164u64 == 4294967459u64);
+	assert((top: i64) + 164i64 == 4294967459i64);
+	assert((top: i64) + 0x64i64 == 4294967395i64);
+	assert((top: size) + 164z == 4294967459z);
+
+	// 2^63 and more ending in 64, every base; the smallest i64
+	let wide: u64 = 18446744073709551564;
+	assert(wide + 52u64 == 0u64);
+	let wide_hex: u64 = 0xffffffffffffff64;
+	assert(wide_hex + 156u64 == 0u64);
+	let wide_oct: u64 = 0o1777777777777777777764;
+	assert(wide_oct + 12u64 == 0u64);
+	let low: i64 = -9223372036854775808;
+	assert(low + 9223372036854775807i64 + 164i64 == 163i64);
+};
