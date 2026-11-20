@@ -156,12 +156,21 @@ fn good(p: nullable *i32) i32 = {
 
 ### Bounds Checking
 
-Sized array and slice accesses are bounds-checked at runtime:
+Sized array and slice accesses are bounds-checked at runtime, where the index
+is evaluated (once), whether in a statement or in the condition of an `if` or
+a `for`:
 
 ```pika
 let arr: [_]i32 = [1, 2, 3, 4];
-let x = arr[10];  // Runtime abort: slice or array access out of bounds
+let i: size = 10;
+let x = arr[i];   // Runtime abort: slice or array access out of bounds
+let y = arr[10];  // Compile error: a literal index is checked by pika2c
 ```
+
+A pointer to an array (`*[N]T`) is indexed and sliced like the array, against
+the same length: `p[i]`, `p[1..3]`. It is not dereferenced as a whole (`*p`).
+Arrays are not passed by value: a parameter is a pointer (`*[N]T`) or a slice
+(`[]T`).
 
 Slicing is checked as well. `a[lo..hi]` requires `lo <= hi` and `hi <= len(a)`;
 an omitted bound is `0` or `len(a)`. The limit is the length, not the capacity:
@@ -206,9 +215,10 @@ void                  No value
 ### Composite Types
 
 ```
-[N]T                  Fixed-size array
-[_]T                  Inferred-size array (from initializer)
+[N]T                  Fixed-size array (N: an integer literal or a constant)
+[_]T                  Inferred-size array (from an array literal initializer)
 []T                   Slice (view, no growth)
+*[N]T                 Pointer to an array (indexed as the array: p[i])
 *[*]T                 Unbounded array pointer (C interop)
 struct { ... }        Structure
 (T | U)               Tagged union (safe variant)

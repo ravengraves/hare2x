@@ -1,0 +1,14 @@
+// EXPECT-ABORT: <stdin>:6:11: slice or array access out of bounds
+// An index through a pointer to an array is checked against the length of
+// the array type. With the pointer as a parameter the C output did not
+// compile (`(*p)[i]` of an `int32_t* p`).
+fn get(p: *[4]i32, i: size) i32 = {
+	return p[i];
+};
+
+export fn _main() void = {
+	let a: [4]i32 = [1, 2, 3, 4];
+	assert(get(&a, 3) == 4);
+	let x = get(&a, 4);
+	assert(x == 0);
+};

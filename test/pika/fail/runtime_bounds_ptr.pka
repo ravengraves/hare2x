@@ -3,5 +3,6 @@ use rt;
 
 export fn _main() void = {
 	let arr: [3]i32 = [1, 2, 3];
-	let p = &arr[10];  // out of bounds when taking address
+	let i: size = 10;
+	let p = &arr[i];  // out of bounds when taking address
 };

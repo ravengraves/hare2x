@@ -332,19 +332,6 @@ fn ptr_depth(ty: *tnode) i64 = {
 	return depth;
 };
 
-// Check if type is a pointer (possibly multi-level) to a sized array
-fn is_ptr_to_array(typ: *tnode) bool = {
-	let current: *tnode = typ;
-	// Skip through pointer levels
-	for (current.kind == N_T_PTR) {
-		let inner = t_first(current);
-		if (inner == null) { return false; };
-		current = unwrap(inner);
-	};
-	// Check if innermost type is a sized array
-	return current.kind == N_T_ARR;
-};
-
 // ============================================================================
 // Variadic Array Analysis
 // ============================================================================

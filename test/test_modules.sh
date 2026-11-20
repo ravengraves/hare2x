@@ -320,6 +320,63 @@ else
 fi
 
 # ============================================================================
+# Fields of a struct type from another module
+# ============================================================================
+# The consumer names the type seqlib::Buf and the header declares seqlib_Buf.
+# The type was not looked up under that name, so its fields had no known type:
+# the slice field was indexed as if it were an array (which does not compile)
+# and the array field was not bounds-checked.
+printf "Testing %-50s " "array and slice fields of a module struct..."
+
+cat > "$TMPDIR/seqlib.pka" << 'SEQEOF'
+use rt;
+export type Buf = struct {
+	data: [4]u8,
+	items: []i32,
+};
+export fn make(items: []i32) Buf = {
+	return Buf { data = [1, 2, 3, 4], items = items };
+};
+export fn first(b: *Buf) u8 = {
+	return b.data[0];
+};
+SEQEOF
+
+cat > "$TMPDIR/seq_consumer.pka" << 'SEQCEOF'
+use rt;
+use seqlib;
+
+fn second(b: *seqlib::Buf, i: size) i32 = {
+	return (b.data[i]: i32) + b.items[i];
+};
+
+export fn main() void = {
+	let xs: [2]i32 = [5, 6];
+	let b: seqlib::Buf = seqlib::make(xs[..]);
+	assert(second(&b, 1) == 2 + 6);
+	assert(seqlib::first(&b) == 1u8);
+	// Out of bounds for items, in bounds for data
+	second(&b, 2);
+};
+SEQCEOF
+
+(printf '%s\n' "-H" "-N seqlib"; cat "$TMPDIR/seqlib.pka") | "$PIKA2C" > "$TMPDIR/seqlib_header.pka" 2>/dev/null
+(printf '%s\n' "-N seqlib"; cat "$TMPDIR/seqlib.pka") | "$PIKA2C" > "$TMPDIR/seqlib.c" 2>/dev/null
+(cat "$TMPDIR/seqlib_header.pka"; cat "$TMPDIR/seq_consumer.pka") | "$PIKA2C" > "$TMPDIR/seq_consumer.c" 2>/dev/null
+
+if ! cat "$TMPDIR/seqlib.c" "$TMPDIR/seq_consumer.c" | $CC $CFLAGS -x c - lib/pika/rt_cstd.c -o "$TMPDIR/test_seq" 2>"$TMPDIR/seq_err.txt"; then
+	fail "compile error"
+	cat "$TMPDIR/seq_err.txt"
+elif timeout 5 "$TMPDIR/test_seq" >/dev/null 2>"$TMPDIR/seq_abort.txt"; then
+	fail "the out-of-bounds index did not abort"
+elif ! grep -q "slice or array access out of bounds" "$TMPDIR/seq_abort.txt"; then
+	fail "aborted for another reason"
+	cat "$TMPDIR/seq_abort.txt"
+else
+	pass
+fi
+
+# ============================================================================
 # Summary
 # ============================================================================
 echo

@@ -1,0 +1,24 @@
+// pika_c_run_index_once.pka - the index of a compound assignment is
+// evaluated once. The C backend evaluated it three times: in the check it
+// placed before the statement, and then on each side of `a[i] = a[i] + v`.
+// (The JS backend still evaluates it twice, and does not take len() of what
+// a pointer refers to, so this test is for C alone.)
+
+let calls: u32 = 0u32;
+
+fn next(v: size) size = {
+	calls += 1u32;
+	return v;
+};
+
+export fn main() void = {
+	let a: [4]i32 = [1, 2, 3, 4];
+	a[next(1)] += 5;
+	assert(a[1] == 7 && calls == 1u32);
+	let s = a[..];
+	s[next(2)] *= 2;
+	assert(a[2] == 6 && calls == 2u32);
+	let p = &a;
+	let ps = &s;
+	assert(len(p) == 4 && len(ps) == 4 && ps[3] == 4);
+};

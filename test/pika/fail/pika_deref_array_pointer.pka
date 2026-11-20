@@ -1,0 +1,9 @@
+// EXPECT: 7:11: error: cannot dereference a pointer to an array (index it: p[i])
+// A pointer to an array is the pointer to its first element in C, so `*p`
+// has no array to give. It gave the first element.
+export fn main() void = {
+	let a: [4]i32 = [1, 2, 3, 4];
+	let p: *[4]i32 = &a;
+	let x = (*p)[1];
+	assert(x == 2);
+};

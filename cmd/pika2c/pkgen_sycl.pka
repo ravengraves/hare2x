@@ -474,8 +474,8 @@ fn sycl_emit_type(g: *codegen, ty: *tnode) void = {
 		};
 		if (t.kind == N_T_PTR) {
 			let inner_opt = t_first(t);
-			if (inner_opt != null && unwrap(inner_opt).kind == N_T_UARR) {
-				// Treat *[*]T as a single pointer to element type
+			if (inner_opt != null && (unwrap(inner_opt).kind == N_T_UARR || unwrap(inner_opt).kind == N_T_ARR)) {
+				// *[*]T and *[N]T are a pointer to the element type
 				suffix_kind[suffix_count] = 1;
 				suffix_size[suffix_count] = 0;
 				suffix_count += 1;
@@ -1651,6 +1651,10 @@ fn sycl_expr_impl(g: *codegen, n: *tnode) void = {
 		if (op == TK_MINUS && int_lit_is_i64_min_magnitude(unary_inner, g.t.src)) {
 			// The smallest i64; its magnitude is not an i64 constant
 			emit_s(&g.em, "(-9223372036854775807LL - 1)");
+			return;
+		};
+		if (un_array_decays(g, n)) {
+			sycl_expr(g, unary_inner);
 			return;
 		};
 		e_node(&g.em, n);  // Emit operator

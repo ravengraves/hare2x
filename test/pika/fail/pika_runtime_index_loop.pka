@@ -1,0 +1,9 @@
+// EXPECT-ABORT: <stdin>:7:31: slice or array access out of bounds
+// An index in the condition of a for is checked on every pass. It was not
+// checked at all, and this loop read a[4].
+export fn _main() void = {
+	let a: [4]i32 = [1, 2, 3, 4];
+	let t = 0;
+	for (let j = 0z; j <= 4 && a[j] > 0; j += 1) { t += 1; };
+	assert(t == 0);
+};

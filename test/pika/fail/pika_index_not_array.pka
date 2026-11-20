@@ -1,0 +1,7 @@
+// EXPECT: 5:10: error: cannot index: not an array or a slice
+// Only arrays, slices and pointers to them are indexed.
+export fn main() void = {
+	let n: i32 = 5;
+	let x = n[0];
+	assert(x == 5);
+};

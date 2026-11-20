@@ -682,15 +682,14 @@ fn g_emit_expr_paren(g: *codegen, prefix: str, expr: *tnode) void = {
 	e_c(&g.em, ')');
 };
 
-// --- Codegen: Slices (element access and slicing, checked at run time) ---
+// --- Codegen: Indexing and slicing, checked at run time ---
 //
-// A slice is a struct { data, len, cap }. Reading its fields more than once
-// means writing the expression for the slice more than once, and the same
-// for an index that is both compared and used. This backend used to do
-// that: `s[next()]` called next() twice, and `a[lo()..hi()]` called lo()
-// three times. The checked operations below evaluate the sliced expression
-// and every bound exactly once, in source order, in the temporaries of a
-// statement expression.
+// What is indexed or sliced is an array, a slice, or a pointer to an array, a
+// slice or an unbounded array. In C an array and a pointer to an array are
+// both the pointer to its first element (g_type). Every operand is evaluated
+// once, in source order: `a[next()]` calls next() once. A failed check aborts
+// with "slice or array access out of bounds" at the index, or at the start of
+// a slicing expression, which is where the SYCL backend reports it too.
 
 fn g_tmp_next(g: *codegen) i64 = {
 	let idx = g.match_tmp;
@@ -698,136 +697,30 @@ fn g_tmp_next(g: *codegen) i64 = {
 	return idx;
 };
 
-// What an index or a slicing expression is applied to: the array, slice or
-// unbounded array behind the aliases and the pointers it is reached through.
-// kind is 0 if the type is not known or is none of these.
-type g_seq = struct {
-	kind: u16,
-	ptrs: i64,
-	ty: nullable *tnode,
-};
-
-fn g_seq_of(g: *codegen, arr: *tnode) g_seq = {
-	let seq = g_seq { kind = 0, ptrs = 0, ty = null };
-	let cur: *tnode = match (get_expr_type(g, arr)) {
-	case let ty: *tnode => yield ty;
-	case null => return seq;
+// `arr` as the slice itself, or as the pointer to the first element
+fn g_seq_base(g: *codegen, arr: *tnode, seq: g_seq) void = {
+	let stars = seq.ptrs;
+	if (seq.kind != N_T_SLICE && stars > 0) { stars -= 1; };
+	if (stars == 0) {
+		g_expr(g, arr);
+		return;
 	};
-	for (true) {
-		match (resolve_alias_type(g, cur)) {
-		case let resolved: *tnode => cur = resolved;
-		case null => return seq;
-		};
-		if (cur.kind != N_T_PTR) { break; };
-		match (t_first(cur)) {
-		case let inner: *tnode => cur = inner;
-		case null => return seq;
-		};
-		seq.ptrs += 1;
-	};
-	if (cur.kind == N_T_ARR || cur.kind == N_T_SLICE || cur.kind == N_T_UARR) {
-		seq.kind = cur.kind;
-		seq.ty = cur;
-	};
-	return seq;
-};
-
-// `(*...*expr)` with `stars` dereferences
-fn g_emit_deref(g: *codegen, expr: *tnode, stars: i64) void = {
 	e_c(&g.em, '(');
 	for (let i: i64 = 0; i < stars; i += 1) { e_c(&g.em, '*'); };
-	g_expr(g, expr);
+	g_expr(g, arr);
 	e_c(&g.em, ')');
 };
 
-// The call a failed bounds check makes. n is the expression the failure is
-// reported at: the index of an element, or the sliced expression, which is
-// where a slicing expression starts. The position is that of its first
-// token, found as the SYCL backend finds it (node_ref_down), so the two
-// backends report the same line and column for the same source.
+// The call a failed check makes; n is the expression the failure is reported at
 fn g_emit_bounds_abort(g: *codegen, n: *tnode) void = {
 	let lc = pos_to_line_col(node_ref_down(n).pos, g.t.src, g.t.src_len);
-	emit_s(&g.em, "rt_abort_fixed(&__hare_file,");
-	e_i(&g.em, lc.line: i64);
-	e_c(&g.em, ',');
-	e_i(&g.em, lc.col: i64);
-	emit_s(&g.em, ",0)");
+	ef2_i(&g.em, "rt_abort_fixed(&__hare_file,%,%,0)", lc.line: i64, lc.col: i64);
 };
 
-// An element of a slice, or of the slice a pointer refers to:
-//
-//   (*({ __auto_type __s0 = (s); size_t __i0 = (size_t)(i);
-//        if (__i0 >= __s0.len) rt_abort_fixed(&__hare_file,line,col,0);
-//        &__s0.data[__i0]; }))
-//
-// The statement expression gives the address of the element and the
-// dereference makes it an lvalue again, so the same text serves a read, a
-// store, a compound assignment, a field access and an address-of.
-// HARE_BOUNDS_CHECK, which this replaces, reported line 0, column 0 and left
-// the element as the right operand of a comma, which is not an lvalue.
-fn g_slice_elem(g: *codegen, arr: *tnode, idx: *tnode, ptrs: i64) void = {
-	let tmp = g_tmp_next(g);
-	ef1_i(&g.em, "(*({ __auto_type __s% = ", tmp);
-	g_emit_deref(g, arr, ptrs);
-	ef1_i(&g.em, "; size_t __i% = (size_t)(", tmp);
-	g_expr(g, idx);
-	ef2_i(&g.em, "); if (__i% >= __s%.len) ", tmp, tmp);
-	g_emit_bounds_abort(g, idx);
-	ef2_i(&g.em, "; &__s%.data[__i%]; }))", tmp, tmp);
-};
-
-fn g_idx(g: *codegen, n: *tnode) void = {
-	let arr = t_first_nn(n);
-	let idx = t_next_nn(arr);
-	let seq = g_seq_of(g, arr);
-	if (seq.kind == N_T_SLICE) {
-		g_slice_elem(g, arr, idx, seq.ptrs);
-		return;
-	};
-
-	// Check for pointer-to-array (auto-deref needed)
-	let ty_opt = get_expr_type(g, arr);
-
-	// Count pointer levels and find innermost type
-	let pcount: i64 = 0;
-	let inner_kind: u16 = 0;
-	match (ty_opt) {
-	case let ty: *tnode =>
-		let current: *tnode = ty;
-		for (current.kind == N_T_PTR) {
-			pcount += 1;
-			match (t_first(current)) {
-			case let inner: *tnode => current = inner;
-			case null => break;
-			};
-		};
-		inner_kind = current.kind;
-	case null => void;
-	};
-	if (pcount > 0 && inner_kind != N_T_ARR && inner_kind != N_T_SLICE && inner_kind != N_T_UARR) {
-		let err_ref = n.ref;
-		if (bref_is_empty(err_ref)) {
-			err_ref = arr.ref;
-		};
-		err_bref(err_ref, g.t.src, g.t.src_len,
-			"cannot index pointer to non-array type");
-	};
-	let needs_deref = pcount > 0 && (inner_kind == N_T_ARR || inner_kind == N_T_SLICE);
-	if (needs_deref) {
-		e_c(&g.em, '(');
-		let i: i64 = 0;
-		for (i < pcount) { e_c(&g.em, '*'); i += 1; };
-	};
-	g_expr(g, arr);
-	if (needs_deref) { emit_s(&g.em, ")["); } else { emit_s(&g.em, "["); };
-	g_expr(g, idx);
-	e_c(&g.em, ']');
-};
-
-// Value of a slice bound that is an integer literal: `3`, `3z`, and the 0
-// the parser supplies for `a[..n]`. A literal with a suffix is a cast whose
-// type has no token; `300: u8` is a conversion and is not taken.
-fn g_slice_bound_lit(n: *tnode, out: *i64) bool = {
+// The value of an integer literal: `3`, `3z`, and the 0 the parser supplies
+// for `a[..n]`. A literal with a suffix is a cast whose type has no token;
+// `300: u8` is a conversion and is not taken.
+fn g_int_lit(n: *tnode, out: *i64) bool = {
 	let cur: *tnode = n;
 	if (cur.kind == N_CAST) {
 		let inner = t_first_nn(cur);
@@ -840,208 +733,175 @@ fn g_slice_bound_lit(n: *tnode, out: *i64) bool = {
 	return true;
 };
 
-// Length of the array type `arr_ty` as a C expression. The array is `arr`
-// itself or, with ptrs > 0, what `arr` points to; then the length comes from
-// the type, because the pointer may be declared as a pointer to the element.
-fn g_slice_arr_len(g: *codegen, arr: *tnode, arr_ty: *tnode, ptrs: i64) void = {
-	if (ptrs == 0) {
-		g_emit_expr_paren(g, "HARE_ARRAY_LEN(", arr);
+// An element, as an lvalue: a read, a store, a compound assignment, a field
+// access and an address-of all take the same text.
+//
+//   a[({ size_t __i0 = (size_t)(i); if (__i0 >= (size_t)(4)) rt_abort_fixed(...); __i0; })]
+//   (*({ __auto_type __s0 = s; size_t __i0 = (size_t)(i);
+//        if (__i0 >= __s0.len) rt_abort_fixed(...); &__s0.data[__i0]; }))
+//
+// A literal index into an array of literal length is checked here instead,
+// and an unbounded array has no length to check against.
+fn g_idx(g: *codegen, n: *tnode) void = {
+	let arr = t_first_nn(n);
+	let idx = t_next_nn(arr);
+	let seq = g_seq_of(g, arr);
+	if (seq.kind == 0) {
+		// A type that is not known here is indexed as it stands
+		match (seq.ty) {
+		case let other: *tnode =>
+			if (other.kind != N_T_QUAL) {
+				err_bref(node_ref_down(n), g.t.src, g.t.src_len,
+					"cannot index: not an array or a slice");
+			};
+		case null => void;
+		};
+		g_expr(g, arr);
+		e_c(&g.em, '[');
+		g_expr(g, idx);
+		e_c(&g.em, ']');
 		return;
 	};
-	if ((arr_ty.flags & F_INFERRED) == 0 && arr_size_node(arr_ty) != null) {
-		emit_s(&g.em, "(size_t)(");
-		g_emit_arr_size_expr(g, arr_ty, 0);
-		e_c(&g.em, ')');
+	let seq_ty: *tnode = unwrap(seq.ty);
+	if (seq.kind == N_T_SLICE) {
+		let stmp = g_tmp_next(g);
+		ef1_i(&g.em, "(*({ __auto_type __s% = ", stmp);
+		g_seq_base(g, arr, seq);
+		ef1_i(&g.em, "; size_t __i% = (size_t)(", stmp);
+		g_expr(g, idx);
+		ef2_i(&g.em, "); if (__i% >= __s%.len) ", stmp, stmp);
+		g_emit_bounds_abort(g, idx);
+		ef2_i(&g.em, "; &__s%.data[__i%]; }))", stmp, stmp);
 		return;
 	};
-	emit_s(&g.em, "HARE_ARRAY_LEN(");
-	g_emit_deref(g, arr, ptrs);
-	e_c(&g.em, ')');
+	g_seq_base(g, arr, seq);
+	e_c(&g.em, '[');
+	let idx_val: i64 = 0;
+	let len_val: i64 = 0;
+	if (seq.kind == N_T_UARR) {
+		g_expr(g, idx);
+	} else if (g_int_lit(idx, &idx_val) && arr_size_literal(seq_ty, g.t.src, &len_val)) {
+		if (idx_val >= len_val) {
+			err_bref(node_ref_down(idx), g.t.src, g.t.src_len, "index out of bounds");
+		};
+		g_expr(g, idx);
+	} else {
+		let atmp = g_tmp_next(g);
+		ef1_i(&g.em, "({ size_t __i% = (size_t)(", atmp);
+		g_expr(g, idx);
+		ef1_i(&g.em, "); if (__i% >= (size_t)(", atmp);
+		g_arr_len(g, seq_ty);
+		emit_s(&g.em, ")) ");
+		g_emit_bounds_abort(g, idx);
+		ef1_i(&g.em, "; __i%; })", atmp);
+	};
+	e_c(&g.em, ']');
 };
 
-// Slicing: a[lo..hi], a[lo..], a[..hi] of an array, a slice, a pointer to
-// either, or a pointer to an unbounded array.
+// The length of what __s<tmp> holds: of the slice, or of the array type
+fn g_seq_len(g: *codegen, seq: g_seq, tmp: i64) void = {
+	if (seq.kind == N_T_SLICE) {
+		ef1_i(&g.em, "__s%.len", tmp);
+	} else {
+		g_arr_len(g, unwrap(seq.ty));
+	};
+};
+
+// a[lo..hi], a[lo..], a[..hi], a[..], checked as Hare checks it: lo <= hi and
+// hi <= length (the length, not the capacity: a slice cannot be widened back
+// over elements it was cut off from). An unbounded array has no length, so hi
+// is required and only lo <= hi is checked.
 //
-// The bounds are checked as Hare checks them, and as the SYCL and JS
-// backends do: lo <= hi and hi <= length. The length, not the capacity: a
-// slice cannot be widened back over elements it was cut off from. An
-// unbounded array has no length, so only lo <= hi is checked, and hi is
-// required. A failed check aborts with "slice or array access out of
-// bounds" at the start of the slicing expression.
-//
-//   ({ __auto_type __s0 = (s); size_t __lo0 = (size_t)(lo); size_t __hi0 = (size_t)(hi);
-//      if (__lo0 > __hi0 || __hi0 > __s0.len) rt_abort_fixed(&__hare_file,line,col,0);
+//   ({ __auto_type __s0 = s; size_t __lo0 = (size_t)(lo); size_t __hi0 = (size_t)(hi);
+//      if (__lo0 > __hi0 || __hi0 > __s0.len) rt_abort_fixed(...);
 //      (hare_slice_T){.data=__s0.data+__lo0,.len=__hi0-__lo0,.cap=__s0.cap-__lo0}; })
 //
-// None of this was checked: `a[2..9]` of a [4]T gave a slice of seven
-// elements, and `s[3..1]` one of 2^64 - 2.
-//
-// When the length and every bound are literals the check is made here and
-// the slice is a plain compound literal, as it always was.
+// For an array, __s0 is the pointer to its first element and the length and
+// the capacity are the length of its type. Literal bounds of an array of
+// literal length are checked here instead, and the slice is a constant.
 fn g_slice(g: *codegen, n: *tnode) void = {
 	let arr = t_first_nn(n);
-	let start: *tnode = t_next_nn(arr);
-	let end_opt = start.next;
-
+	let lo: *tnode = t_next_nn(arr);
+	let hi = lo.next;
 	let seq = g_seq_of(g, arr);
-	let seq_ty: *tnode = match (seq.ty) {
-	case let ty: *tnode => yield ty;
-	case null =>
-		// What is sliced is known only by its type. Emitting the operand
-		// alone, as this did, drops the slicing without a word.
+	if (seq.kind == 0) {
 		err_bref(node_ref_down(n), g.t.src, g.t.src_len,
-			"cannot slice: the type of this expression is not known here (slice a typed local, parameter or field; the C backend does not track the types of globals)");
-		return;
+			"cannot slice: not an array or a slice, or its type is not known here");
 	};
-	let elem: *tnode = match (t_first(seq_ty)) {
-	case let e: *tnode => yield e;
-	case null =>
-		err_bref(node_ref_down(n), g.t.src, g.t.src_len, "cannot slice: no element type");
-		return;
-	};
-	let is_arr = seq.kind == N_T_ARR;
+	let seq_ty: *tnode = unwrap(seq.ty);
+	let elem = t_first_nn(seq_ty);
 	let is_slice = seq.kind == N_T_SLICE;
-	let is_uarr = seq.kind == N_T_UARR;
-	if (is_uarr && end_opt == null) {
-		err_bref(n.ref, g.t.src, g.t.src_len,
-			"unbounded slice requires end index");
+	if (seq.kind == N_T_UARR && hi == null) {
+		err_bref(node_ref_down(n), g.t.src, g.t.src_len, "unbounded slice requires end index");
 	};
 
-	// Bounds that are known here
 	let lo_val: i64 = 0;
 	let hi_val: i64 = 0;
 	let len_val: i64 = 0;
-	let lo_known = g_slice_bound_lit(start, &lo_val);
-	let hi_known = false;
-	let len_known = is_arr && (seq_ty.flags & F_INFERRED) == 0 &&
-		arr_size_literal(seq_ty, g.t.src, &len_val);
-	match (end_opt) {
-	case let end: *tnode => hi_known = g_slice_bound_lit(end, &hi_val);
-	case null =>
-		if (len_known) {
-			hi_known = true;
-			hi_val = len_val;
-		};
+	let len_known = seq.kind == N_T_ARR && arr_size_literal(seq_ty, g.t.src, &len_val);
+	let hi_known = len_known;
+	match (hi) {
+	case let h: *tnode => hi_known = g_int_lit(h, &hi_val);
+	case null => hi_val = len_val;
 	};
-	if (lo_known && hi_known && (len_known || is_uarr)) {
-		if (lo_val > hi_val) {
-			err_bref(node_ref_down(n), g.t.src, g.t.src_len,
-				"slice bounds out of range: start is greater than end");
-		};
-		if (len_known && hi_val > len_val) {
-			err_bref(node_ref_down(n), g.t.src, g.t.src_len,
-				"slice bounds out of range: end is greater than the length of the array");
-		};
-		g_slice_unchecked(g, arr, start, end_opt, elem, seq_ty, seq.ptrs, is_uarr);
+	if (hi_known && len_known && hi_val > len_val) {
+		err_bref(node_ref_down(n), g.t.src, g.t.src_len,
+			"slice bounds out of range: end is greater than the length of the array");
+	};
+	let lo_known = g_int_lit(lo, &lo_val);
+	if (hi_known && lo_known && lo_val > hi_val) {
+		err_bref(node_ref_down(n), g.t.src, g.t.src_len,
+			"slice bounds out of range: start is greater than end");
+	};
+	if (len_known && hi_known && lo_known) {
+		// Nothing is left to check: a constant, which a static initializer can take
+		e_c(&g.em, '(');
+		g_type_slice_from_elem(g, elem);
+		emit_s(&g.em, "){.data=(");
+		g_type(g, elem);
+		emit_s(&g.em, "*)");
+		g_seq_base(g, arr, seq);
+		ef1_i(&g.em, "+%", lo_val);
+		ef2_i(&g.em, ",.len=%,.cap=%}", hi_val - lo_val, len_val - lo_val);
 		return;
 	};
 
 	let tmp = g_tmp_next(g);
-	emit_s(&g.em, "({ __auto_type ");
-	if (is_slice) {
-		ef1_i(&g.em, "__s% = ", tmp);
-		g_emit_deref(g, arr, seq.ptrs);
-	} else {
-		// The first element: of the array, or of what the pointer refers to
-		ef1_i(&g.em, "__d% = (", tmp);
+	ef1_i(&g.em, "({ __auto_type __s% = ", tmp);
+	if (!is_slice) {
+		e_c(&g.em, '(');
 		g_type(g, elem);
 		emit_s(&g.em, "*)");
-		if (is_arr && seq.ptrs > 0) {
-			g_emit_deref(g, arr, seq.ptrs - 1);
-		} else if (is_uarr) {
-			g_emit_deref(g, arr, seq.ptrs - 1);
-		} else {
-			g_emit_expr_paren(g, "(", arr);
-		};
 	};
+	g_seq_base(g, arr, seq);
 	ef1_i(&g.em, "; size_t __lo% = (size_t)(", tmp);
-	g_expr(g, start);
-	ef1_i(&g.em, "); size_t __hi% = ", tmp);
-	match (end_opt) {
-	case let end: *tnode =>
-		g_emit_expr_paren(g, "(size_t)(", end);
-	case null =>
-		if (is_slice) {
-			ef1_i(&g.em, "__s%.len", tmp);
-		} else {
-			g_slice_arr_len(g, arr, seq_ty, seq.ptrs);
-		};
+	g_expr(g, lo);
+	ef1_i(&g.em, "); size_t __hi% = (size_t)(", tmp);
+	match (hi) {
+	case let h: *tnode => g_expr(g, h);
+	case null => g_seq_len(g, seq, tmp);
 	};
-	ef2_i(&g.em, "; if (__lo% > __hi%", tmp, tmp);
-	if (end_opt != null && !is_uarr) {
+	ef2_i(&g.em, "); if (__lo% > __hi%", tmp, tmp);
+	if (hi != null && seq.kind != N_T_UARR) {
 		ef1_i(&g.em, " || __hi% > ", tmp);
-		if (is_slice) {
-			ef1_i(&g.em, "__s%.len", tmp);
-		} else {
-			g_slice_arr_len(g, arr, seq_ty, seq.ptrs);
-		};
+		g_seq_len(g, seq, tmp);
 	};
 	emit_s(&g.em, ") ");
 	g_emit_bounds_abort(g, n);
 	emit_s(&g.em, "; (");
 	g_type_slice_from_elem(g, elem);
-	if (is_slice) {
-		ef2_i(&g.em, "){.data=__s%.data+__lo%", tmp, tmp);
-	} else {
-		ef2_i(&g.em, "){.data=__d%+__lo%", tmp, tmp);
-	};
-	ef2_i(&g.em, ",.len=__hi%-__lo%,.cap=", tmp, tmp);
+	ef1_i(&g.em, "){.data=__s%", tmp);
+	if (is_slice) { emit_s(&g.em, ".data"); };
+	ef2_i(&g.em, "+__lo%,.len=__hi%", tmp, tmp);
+	ef1_i(&g.em, "-__lo%,.cap=", tmp);
 	if (is_slice) {
 		ef1_i(&g.em, "__s%.cap", tmp);
-	} else if (is_uarr) {
-		// For *[*]T, cap = len = end - start
+	} else if (seq.kind == N_T_UARR) {
 		ef1_i(&g.em, "__hi%", tmp);
 	} else {
-		g_slice_arr_len(g, arr, seq_ty, seq.ptrs);
+		g_arr_len(g, seq_ty);
 	};
 	ef1_i(&g.em, "-__lo%}; })", tmp);
-};
-
-// A slice whose bounds were checked by g_slice: every bound is a literal,
-// so writing it more than once evaluates nothing twice.
-fn g_slice_unchecked(
-	g: *codegen,
-	arr: *tnode,
-	start: *tnode,
-	end_opt: nullable *tnode,
-	elem: *tnode,
-	arr_ty: *tnode,
-	ptrs: i64,
-	is_uarr: bool
-) void = {
-	// Emit: (hare_slice_T){.data=..., .len=..., .cap=...}
-	e_c(&g.em, '(');
-	g_type_slice_from_elem(g, elem);
-	emit_s(&g.em, "){.data=(");
-	g_type(g, elem);
-	emit_s(&g.em, "*)");
-	if (ptrs > 0) {
-		g_emit_deref(g, arr, ptrs - 1);
-	} else {
-		g_emit_expr_paren(g, "(", arr);
-	};
-	g_emit_expr_paren(g, "+(", start);
-
-	// .len field
-	emit_s(&g.em, ",.len=");
-	match (end_opt) {
-	case let end: *tnode =>
-		g_emit_expr_paren(g, "(", end);
-	case null =>
-		g_slice_arr_len(g, arr, arr_ty, ptrs);
-	};
-	g_emit_expr_paren(g, "-(", start);
-
-	// .cap field
-	emit_s(&g.em, ",.cap=");
-	if (is_uarr) {
-		// For *[*]T, cap = len = end - start
-		g_emit_expr_paren(g, "(", unwrap(end_opt));
-	} else {
-		g_slice_arr_len(g, arr, arr_ty, ptrs);
-	};
-	g_emit_expr_paren(g, "-(", start);
-	e_c(&g.em, '}');
 };
 
 // Find variant index in tagged union. Returns -1 if not found.
@@ -1262,15 +1122,11 @@ fn g_stmt_simple(g: *codegen, n: *tnode, k: u16) bool = {
 		return true;
 	};
 	if (k == N_ASSERT) {
-		let cond: nullable *tnode = t_first(n);
-		if (cond != null) { emit_bounds_checks(g, unwrap(cond)); };
 		g_assert(g, n);
 		e_stmt_end(&g.em);
 		return true;
 	};
 	if (k == N_ABORT) {
-		let msg = t_first(n);
-		if (msg != null) { emit_bounds_checks(g, unwrap(msg)); };
 		g_abort(g, n);
 		e_stmt_end(&g.em);
 		if (g.match_result != null) {
@@ -1282,7 +1138,6 @@ fn g_stmt_simple(g: *codegen, n: *tnode, k: u16) bool = {
 	};
 	if (k == N_EXPR_STMT) {
 		let stmt_expr: *tnode = t_first_nn(n);
-		emit_bounds_checks(g, stmt_expr);
 		if (stmt_expr.kind == N_T_PRIM && bref_match(stmt_expr.ref, "void", g.t.src)) {
 			emit_s(&g.em, "(void)0");
 		} else {
@@ -1294,7 +1149,6 @@ fn g_stmt_simple(g: *codegen, n: *tnode, k: u16) bool = {
 	if (k == N_YIELD) {
 		let yield_expr: *tnode = t_first_nn(n);
 		check_yield_never(g, yield_expr);
-		emit_bounds_checks(g, yield_expr);
 		if (!bref_is_empty(g.yield_var)) {
 			e_bref(&g.em, g.yield_var);
 		} else {
@@ -1338,7 +1192,6 @@ fn g_let(g: *codegen, n: *tnode) void = {
 		err_bref(n.ref, g.t.src, g.t.src_len,
 			"array literal has more elements than size");
 	};
-	match (init) { case let i: *tnode => emit_bounds_checks(g, i); case null => void; };
 	if (!has_type && init != null && expr_is_void_literal(unwrap(init), g.t.src)) {
 		err_bref(n.ref, g.t.src, g.t.src_len,
 			"cannot declare variable of type void");
@@ -1379,33 +1232,11 @@ fn g_let(g: *codegen, n: *tnode) void = {
 		};
 	};
 	if (has_type) {
-		let arr_typ: *tnode = unwrap(ty);
-		if (arr_typ.kind == N_T_ARR) {
-			if ((arr_typ.flags & F_INFERRED) != 0) {
-				let count: size = 0;
-				let init_node: *tnode = unwrap(init);
-				if (init_node.kind == N_ARR_LIT) {
-					let arr_child = t_first(init_node);
-					for (arr_child != null) {
-						count += 1;
-						arr_child = unwrap(arr_child).next;
-					};
-				} else {
-					err_bref(n.ref, g.t.src, g.t.src_len,
-						"inferred array requires array literal initializer");
-				};
-				let elem: *tnode = t_first_nn(arr_typ);
-				g_type(g, elem);
-				ef1_b_raw(&g.em, " %[", n.ref);
-				e_i(&g.em, count: i64);
-				e_c(&g.em, ']');
-			} else {
-				g_array_decl(g, arr_typ, n.ref);
-			};
-		} else if (is_ptr_to_array(arr_typ)) {
-			g_ptr_array_decl(g, arr_typ, n.ref);
+		let decl_ty: *tnode = unwrap(ty);
+		if (decl_ty.kind == N_T_ARR) {
+			g_array_decl(g, decl_ty, n.ref);
 		} else {
-			g_type(g, unwrap(ty));
+			g_type(g, decl_ty);
 			ef1_b_raw(&g.em, " %", n.ref);
 		};
 	} else {
@@ -1479,19 +1310,19 @@ fn g_let(g: *codegen, n: *tnode) void = {
 		if (!(varr.size_is_literal && varr.size_literal == fill_count)) {
 				if (varr.last_is_zero) {
 					emit_s(&g.em, "if ((size_t)(");
-					g_emit_arr_size_expr(g, unwrap(varr.arr_type), fill_count);
+					g_arr_len(g, unwrap(varr.arr_type));
 					ef1_i(&g.em, ") > %) ", fill_count);
 					e_block_start(&g.em);
 					ef1_b(&g.em, "rt_memset(&%", n.ref);
 					ef1_i(&g.em, "[%], 0, ((size_t)(", fill_count);
-					g_emit_arr_size_expr(g, unwrap(varr.arr_type), fill_count);
+					g_arr_len(g, unwrap(varr.arr_type));
 					ef1_i(&g.em, ") - %) * sizeof(", fill_count);
 					e_bref(&g.em, n.ref);
 					emit_s(&g.em, "[0]))");
 					e_stmt_end_block_end(&g.em);
 				} else {
 					ef1_i(&g.em, "for (size_t __i = %; __i < (size_t)(", fill_count);
-					g_emit_arr_size_expr(g, unwrap(varr.arr_type), fill_count);
+					g_arr_len(g, unwrap(varr.arr_type));
 					emit_s(&g.em, "); __i += 1) ");
 					e_block_start(&g.em);
 					ef2_b(&g.em, "%[__i] = %", n.ref, n.ref);
@@ -1532,7 +1363,6 @@ fn g_ret(g: *codegen, n: *tnode) void = {
 			};
 		case null => void;
 		};
-		emit_bounds_checks(g, val);
 		c_return(&g.em);
 		e_sp(&g.em);
 		g_expr_expected(g, val, g.cur_ret_type);
@@ -1657,69 +1487,6 @@ fn g_block(g: *codegen, n: *tnode) void = {
 };
 
 
-fn g_emit_arr_size_expr(g: *codegen, arr_typ: *tnode, fallback: i64) void = {
-	if ((arr_typ.flags & F_INFERRED) != 0) {
-		e_i(&g.em, fallback);
-		return;
-	};
-	let size_node = arr_size_node(arr_typ);
-	if (size_node == null) {
-		e_i(&g.em, fallback);
-		return;
-	};
-	let sn: *tnode = unwrap(size_node);
-	if (sn.kind == N_INT) {
-		g_int(g, sn);
-	} else if (sn.kind == TK_INT) {
-		e_bref_no_underscore(&g.em, sn.ref);
-	} else {
-		e_bref(&g.em, sn.ref);
-	};
-};
-
-fn g_bounds_check_stmt(g: *codegen, idx: *tnode, bound: *tnode) void = {
-	let lc = pos_to_line_col(idx.ref.pos, g.t.src, g.t.src_len);
-	c_bounds_check_open(&g.em);
-	g_expr(g, idx);
-	c_bounds_check_mid(&g.em);
-	if (bound.kind == N_INT) {
-		g_int(g, bound);
-	} else if (bound.kind == TK_INT) {
-		e_bref_no_underscore(&g.em, bound.ref);
-	} else {
-		e_bref(&g.em, bound.ref);
-	};
-	c_bounds_check_close(&g.em, lc.line: i64, lc.col: i64);
-	e_stmt_end(&g.em);
-};
-
-fn emit_bounds_checks(g: *codegen, n: *tnode) void = {
-	let saved_top = tree_walk_top;
-	tree_walk_push(n: uintptr);
-
-	for (!tree_walk_empty() && tree_walk_top > saved_top) {
-		let node: *tnode = tree_walk_pop(): *tnode;
-		let k = node.kind;
-
-		if (k == N_IDX) {
-			let arr = t_first_nn(node);
-			let idx = t_next_nn(arr);
-			let arr_size = get_array_size(g, arr);
-			if (arr_size != null) {
-				g_bounds_check_stmt(g, idx, unwrap(arr_size));
-			};
-			tree_walk_push(idx: uintptr);
-			tree_walk_push(arr: uintptr);
-		} else {
-			let child = t_first(node);
-			for (child != null) {
-				tree_walk_push(unwrap(child): uintptr);
-				child = unwrap(child).next;
-			};
-		};
-	};
-};
-
 fn g_asgn(g: *codegen, n: *tnode) void = {
 	let target: *tnode = t_first_nn(n);
 	let val: *tnode = t_next_nn(target);
@@ -1749,10 +1516,6 @@ fn g_asgn(g: *codegen, n: *tnode) void = {
 		};
 	};
 
-	// An element of a slice needs nothing of its own here: g_idx emits it
-	// as a checked lvalue.
-	emit_bounds_checks(g, target);
-	emit_bounds_checks(g, val);
 	g_expr(g, target);
 	c_asgn(&g.em, pika_to_c_asgn(n.ival: u16));
 	let handled = false;
@@ -2098,6 +1861,15 @@ fn g_param_list(g: *codegen, n: *tnode) void = {
 	for (param != null && unwrap(param).kind == N_PARAM) {
 		el_sep(&el);
 		let p: *tnode = unwrap(param);
+		// Hare passes an array by value; C would pass the pointer to it
+		match (resolve_alias_type(g, t_first_nn(p))) {
+		case let p_ty: *tnode =>
+			if (p_ty.kind == N_T_ARR) {
+				err_bref(p.ref, g.t.src, g.t.src_len,
+					"array parameters are not supported: pass a pointer (*[N]T) or a slice ([]T)");
+			};
+		case null => void;
+		};
 		g_type(g, t_first_nn(p));
 		if (param_has_restrict(g, p)) {
 			e_sp(&g.em);
@@ -2292,27 +2064,10 @@ fn g_global(g: *codegen, n: *tnode) void = {
 	if (has_type) {
 		let typ: *tnode = unwrap(ty);
 		if (typ.kind == N_T_ARR) {
-			let elem: *tnode = t_first_nn(typ);
-			if ((typ.flags & F_INFERRED) != 0) {
-				if (init.kind != N_ARR_LIT) {
-					err_bref(n.ref, g.t.src, g.t.src_len,
-						"inferred array requires array literal initializer");
-				};
-				g_type(g, elem);
-				sb_char(&g.em.buf, ' ');
-				e_prefixed_id_raw(g, n.ref);
-				sb_char(&g.em.buf, '[');
-				e_u(&g.em, arr_lit_count(init): u64);
-				e_c(&g.em, ']');
-			} else {
-				let size_node: *tnode = t_next_nn(elem);
-				g_type(g, elem);
-				sb_char(&g.em.buf, ' ');
-				e_prefixed_id_raw(g, n.ref);
-				sb_char(&g.em.buf, '[');
-				sb_bref(&g.em.buf, size_node.ref, g.t.src);
-				sb_char(&g.em.buf, ']');
-			};
+			g_type_arr(g, typ);
+			sb_char(&g.em.buf, ' ');
+			e_prefixed_id_raw(g, n.ref);
+			g_array_dims(g, typ);
 		} else {
 			g_type(g, unwrap(ty));
 			sb_char(&g.em.buf, ' ');
@@ -2489,7 +2244,13 @@ fn pkgen_generate_gnuc11(g: *codegen) void = {
 			if (dict_has_bref(&g.globals, global_d.ref)) {
 				err_bref(global_d.ref, g.t.src, g.t.src_len, "duplicate global variable name (pika does not allow shadowing global names)");
 			};
-			dict_set_bref(&g.globals, global_d.ref, 0);
+			// With its type, where it has one: indexing and slicing go by it
+			let global_ty = t_first_nn(global_d);
+			if (is_type_kind(global_ty.kind)) {
+				dict_set_bref(&g.globals, global_d.ref, global_ty: uintptr: u64);
+			} else {
+				dict_set_bref(&g.globals, global_d.ref, 0);
+			};
 			g_global(g, global_d);
 		};
 		global_decl = global_d.next;

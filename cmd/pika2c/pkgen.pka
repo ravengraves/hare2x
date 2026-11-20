@@ -717,8 +717,17 @@ fn node_ref_first(root: *tnode) bref = {
 fn resolve_alias_type(g: *codegen, ty: *tnode) nullable *tnode = {
 	let t: *tnode = ty;
 	let depth = 0;
-	for (depth < 10 && t.kind == N_T_ALIAS) {
+	for (depth < 10 && (t.kind == N_T_ALIAS || t.kind == N_T_QUAL)) {
 		let type_def = dict_get_bref(&g.types, t.ref);
+		if (t.kind == N_T_QUAL) {
+			// mod::name is the mod_name a module header declares; a type
+			// that comes from elsewhere (sycl::id1) stays as it is.
+			let mod_ref = bref_empty();
+			let member_ref = bref_empty();
+			tqual_parts(g, t, &mod_ref, &member_ref);
+			type_def = dict_get_qual_bref(&g.types, mod_ref, member_ref);
+			if (type_def == 0) { return t; };
+		};
 		if (type_def == 0) { return null; };
 		t = type_def: uintptr: *tnode;
 		depth += 1;
@@ -1795,26 +1804,52 @@ fn match_case_yield_type(
 	return;
 };
 
-fn get_array_size(g: *codegen, arr: *tnode) nullable *tnode = {
-	let t: *tnode = match (get_expr_type(g, arr)) {
+// The array, slice or unbounded array behind the aliases and pointers of the
+// type of an expression. kind is 0 for any other type and for a type that is
+// not known here: ty is then null, or names a type from elsewhere (sycl::id1).
+type g_seq = struct {
+	kind: u16,
+	ptrs: i64,
+	ty: nullable *tnode,
+};
+
+fn g_seq_of(g: *codegen, arr: *tnode) g_seq = {
+	let seq = g_seq { kind = 0, ptrs = 0, ty = null };
+	let cur: *tnode = match (get_expr_type(g, arr)) {
 	case let ty: *tnode => yield ty;
-	case null => return null;
+	case null => return seq;
 	};
-	if (t.kind == N_T_ARR) {
-		if ((t.flags & F_INFERRED) != 0) { return null; };
-		return arr_size_node(t);
-	};
-	if (t.kind == N_T_PTR) {
-		match (t_first(t)) {
-		case let inner: *tnode =>
-			if (inner.kind == N_T_ARR) {
-				if ((inner.flags & F_INFERRED) != 0) { return null; };
-				return arr_size_node(inner);
-			};
-		case null => void;
+	for (true) {
+		match (resolve_alias_type(g, cur)) {
+		case let resolved: *tnode => cur = resolved;
+		case null => return seq;
 		};
+		if (cur.kind != N_T_PTR) { break; };
+		match (t_first(cur)) {
+		case let inner: *tnode => cur = inner;
+		case null => return seq;
+		};
+		seq.ptrs += 1;
 	};
-	return null;
+	seq.ty = cur;
+	if (cur.kind == N_T_ARR || cur.kind == N_T_SLICE || cur.kind == N_T_UARR) {
+		seq.kind = cur.kind;
+	};
+	return seq;
+};
+
+// In the C and SYCL output an array is the pointer to its first element, and
+// so is a pointer to an array. So &a is a (true: the operand stands alone),
+// and *p has nothing to give but p[i].
+fn un_array_decays(g: *codegen, n: *tnode) bool = {
+	let op = n.ival: u16;
+	if (op != TK_AMP && op != TK_STAR) { return false; };
+	let seq = g_seq_of(g, t_first_nn(n));
+	if (op == TK_STAR && seq.ptrs == 1 && (seq.kind == N_T_ARR || seq.kind == N_T_UARR)) {
+		err_bref(n.ref, g.t.src, g.t.src_len,
+			"cannot dereference a pointer to an array (index it: p[i])");
+	};
+	return op == TK_AMP && seq.kind == N_T_ARR && seq.ptrs == 0;
 };
 
 fn resolve_exhaustive_type(g: *codegen, val: *tnode) nullable *tnode = {

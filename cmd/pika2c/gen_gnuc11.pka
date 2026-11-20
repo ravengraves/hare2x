@@ -493,29 +493,6 @@ fn c_rawstr(em: *emitter, r: bref, src: *[*]u8) size = {
 };
 
 // ============================================================================
-// Bounds Checking Emission
-// ============================================================================
-
-// Emit opening of bounds check statement
-fn c_bounds_check_open(em: *emitter) void = {
-	emit_s(em, "((void)((size_t)(");
-};
-
-// Emit middle of bounds check (between idx and bound)
-fn c_bounds_check_mid(em: *emitter) void = {
-	emit_s(em, ")>=(size_t)(");
-};
-
-// Emit closing of bounds check with abort call
-fn c_bounds_check_close(em: *emitter, line: i64, col: i64) void = {
-	emit_s(em, ")?(rt_abort_fixed(&__hare_file,");
-	e_i(em, line);
-	e_c(em, ',');
-	e_i(em, col);
-	emit_s(em, ",0),(void)0):(void)0))");
-};
-
-// ============================================================================
 // Pika -> GNU C11 mapping helpers
 // ============================================================================
 
@@ -702,45 +679,27 @@ fn g_type_arr(g: *codegen, n: *tnode) void = {
 	};
 };
 
-fn g_array_dims(g: *codegen, n: *tnode) void = {
-	let elem = t_first(n);
-	if (elem == null) { return; };
-	let size_node = unwrap(elem).next;
-	if (size_node != null) {
-		let sn: *tnode = unwrap(size_node);
-		if (sn.ref.length == 0 && sn.kind == N_INT) {
-			emit_s(&g.em, "[");
-			e_i(&g.em, sn.ival);
-			e_c(&g.em, ']');
-		} else {
-			ef1(&g.em, "[%]", bref_str(g, sn.ref));
-		};
+// The length of an array type: the value of a literal (the parser has made the
+// count of the initializer the length of a [_]T), or the name of a constant
+fn g_arr_len(g: *codegen, arr_ty: *tnode) void = {
+	let count = t_next_nn(t_first_nn(arr_ty));
+	if ((arr_ty.flags & F_INFERRED) != 0) {
+		err_bref(count.ref, g.t.src, g.t.src_len,
+			"array length _ needs a declaration with an array literal initializer");
 	};
+	if (count.kind == N_INT) { e_i(&g.em, count.ival); } else { e_bref(&g.em, count.ref); };
+};
+
+fn g_array_dims(g: *codegen, n: *tnode) void = {
+	e_c(&g.em, '[');
+	g_arr_len(g, n);
+	e_c(&g.em, ']');
 };
 
 fn g_array_decl(g: *codegen, arr_type: *tnode, var_name: bref) void = {
 	g_type_arr(g, arr_type);
 	ef1(&g.em, " %", bref_to_str(var_name, g.t.src));
 	g_array_dims(g, arr_type);
-};
-
-fn g_ptr_array_decl(g: *codegen, ptr_type: *tnode, var_name: bref) void = {
-	let pcount: i64 = 0;
-	let current: *tnode = ptr_type;
-	for (current.kind == N_T_PTR) {
-		pcount += 1;
-		let inner = t_first(current);
-		if (inner == null) { break; };
-		current = unwrap(inner);
-	};
-	g_type_arr(g, current);
-	e_sp(&g.em);
-	e_c(&g.em, '(');
-	let i: i64 = 0;
-	for (i < pcount) { e_c(&g.em, '*'); i += 1; };
-	e_bref(&g.em, var_name);
-	e_c(&g.em, ')');
-	g_array_dims(g, current);
 };
 
 fn e_prefixed_id(g: *codegen, ref: bref) void = {
@@ -831,31 +790,18 @@ fn g_abort(g: *codegen, n: *tnode) void = {
 
 fn g_len(g: *codegen, n: *tnode) void = {
 	let expr: *tnode = t_first_nn(n);
-
-	match (get_expr_type(g, expr)) {
-	case let ty: *tnode =>
-		let resolved = resolve_alias_type(g, ty);
-		if (resolved != null) {
-			let rty: *tnode = unwrap(resolved);
-			if (rty.kind == N_T_SLICE) {
-				e_c(&g.em, '(');
-				g_expr(g, expr);
-				emit_s(&g.em, ").len");
-				return;
-			};
-			if (type_is_str(rty, g.t.src)) {
-				e_c(&g.em, '(');
-				g_expr(g, expr);
-				emit_s(&g.em, ").len");
-				return;
-			};
-		};
-	case null => void;
+	let seq = g_seq_of(g, expr);
+	if (seq.kind == N_T_ARR) {
+		emit_s(&g.em, "((size_t)");
+		g_arr_len(g, unwrap(seq.ty));
+		e_c(&g.em, ')');
+	} else if (seq.kind == N_T_SLICE || is_str_expr(g, expr)) {
+		e_c(&g.em, '(');
+		g_seq_base(g, expr, seq);
+		emit_s(&g.em, ").len");
+	} else {
+		g_emit_expr_paren(g, "HARE_ARRAY_LEN(", expr);
 	};
-
-	emit_s(&g.em, "HARE_ARRAY_LEN(");
-	g_expr(g, expr);
-	e_c(&g.em, ')');
 };
 
 fn g_size(g: *codegen, n: *tnode) void = {
@@ -979,49 +925,17 @@ fn g_un(g: *codegen, n: *tnode) void = {
 		case null => void;
 		};
 	};
-	if (op == TK_AMP && inner.kind == N_IDX) {
-		let arr = t_first_nn(inner);
-		let idx = t_next_nn(arr);
-		let seq = g_seq_of(g, arr);
-		if (seq.kind == N_T_SLICE) {
-			// g_idx emits the element of a slice as a checked lvalue. This
-			// used to be `((s) + (i))`: a struct plus an integer.
-			emit_s(&g.em, "(&");
-			g_idx(g, inner);
-			e_c(&g.em, ')');
-			return;
-		};
-		match (get_array_size(g, arr)) {
-		case let sz: *tnode =>
-			let lc = pos_to_line_col(idx.ref.pos, g.t.src, g.t.src_len);
-			emit_s(&g.em, "(((void)((size_t)(");
-			g_expr(g, idx);
-			emit_s(&g.em, ")>=(size_t)(");
-			e_bref(&g.em, sz.ref);
-			emit_s(&g.em, ")?(rt_abort_fixed(&__hare_file,");
-			e_i(&g.em, lc.line: i64);
-			e_c(&g.em, ',');
-			e_i(&g.em, lc.col: i64);
-			emit_s(&g.em, ",0),(void)0):(void)0)), (");
-		case null => emit_s(&g.em, "((");
-		};
-		if (seq.kind == N_T_ARR && seq.ptrs > 0) {
-			// arr points to the array. `(p) + (i)` is the address of the
-			// i-th array after it, not of an element; go by a pointer to the
-			// first element.
-			e_c(&g.em, '(');
-			match (t_first(unwrap(seq.ty))) {
-			case let elem: *tnode => g_type(g, elem);
-			case null => void;
-			};
-			emit_s(&g.em, "*)");
-			g_emit_deref(g, arr, seq.ptrs - 1);
-		} else {
-			g_expr(g, arr);
-		};
-		emit_s(&g.em, ") + (");
-		g_expr(g, idx);
-		emit_s(&g.em, "))");
+	if (un_array_decays(g, n)) {
+		g_expr(g, inner);
+		return;
+	};
+	if (op == TK_AMP && inner.kind == N_IDX && g_seq_of(g, t_first_nn(inner)).kind == N_T_UARR) {
+		// Nothing to check: plain pointer arithmetic, written as it always was
+		let base = t_first_nn(inner);
+		emit_s(&g.em, "((");
+		g_expr(g, base);
+		g_emit_expr_paren(g, ") + (", t_next_nn(base));
+		e_c(&g.em, ')');
 		return;
 	};
 	if (op == TK_MINUS && int_lit_is_i64_min_magnitude(inner, g.t.src)) {

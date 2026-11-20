@@ -1,0 +1,8 @@
+// EXPECT: 6:6: error: inferred array requires an array literal initializer that does not end in ...
+// `[_]T` takes its length from the count of the initializer, and a literal
+// that ends in ... has no count of its own. Hare rejects this as well. It
+// gave an array of two elements.
+export fn main() void = {
+	let a: [_]i32 = [1, 2...];
+	assert(len(a) == 2);
+};

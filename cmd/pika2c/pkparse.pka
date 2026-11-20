@@ -1015,6 +1015,23 @@ fn p_stmt(p: *parser) *tnode = {
 	return result;
 };
 
+// `let a: [_]T = [x, y, z];` takes its length from the initializer, as in Hare.
+// The count is written into the type here, so every backend sees [3]T.
+fn p_infer_arr_len(p: *parser, decl: *tnode) void = {
+	let ty = t_first_nn(decl);
+	if (ty.kind != N_T_ARR || (ty.flags & F_INFERRED) == 0) { return; };
+	let init = t_next_nn(ty);
+	if (init.kind != N_ARR_LIT || (init.flags & F_VARIADIC) != 0) {
+		err_bref(decl.ref, p.t.src, p.t.src_len,
+			"inferred array requires an array literal initializer that does not end in ...");
+	};
+	let count = t_next_nn(t_first_nn(ty));
+	count.kind = N_INT;
+	count.ref = bref_empty();
+	count.ival = arr_lit_count(init): i64;
+	ty.flags &= ~F_INFERRED;
+};
+
 fn p_let(p: *parser, mutable: bool) *tnode = {
 	if (mutable) { m_kind(&p.c, TK_LET); } else { m_kind(&p.c, TK_CONST); };
 	let name_nn: *tnode = m_need_ident(&p.c, TK_IDENT);
@@ -1032,8 +1049,8 @@ fn p_let(p: *parser, mutable: bool) *tnode = {
 		t_append(n, ty);
 	};
 	m_need(&p.c, TK_EQ);
-	let init = p_expr(p, 1);
-	t_append(n, init);
+	t_append(n, p_expr(p, 1));
+	p_infer_arr_len(p, n);
 	m_need(&p.c, TK_SEMI);
 	return n;
 };
@@ -1428,8 +1445,8 @@ fn p_global(p: *parser, exported: bool, glsl_qual: u16) *tnode = {
 		t_append(n, ty);
 	};
 	m_need(&p.c, TK_EQ);
-	let init = p_expr(p, 1);
-	t_append(n, init);
+	t_append(n, p_expr(p, 1));
+	p_infer_arr_len(p, n);
 	m_need(&p.c, TK_SEMI);
 	return n;
 };
