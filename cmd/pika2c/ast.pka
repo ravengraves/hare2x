@@ -300,21 +300,17 @@ fn arr_size_node(t: *tnode) nullable *tnode = {
 	};
 };
 
-// Try to extract literal integer from array size
-fn arr_size_literal(arr_typ: *tnode, src: *[*]u8, out: *i64) bool = {
-	let size_node = arr_size_node(arr_typ);
-	if (size_node == null) { return false; };
-	let sn: *tnode = unwrap(size_node);
-	if (sn.kind == N_INT && sn.ref.length == 0) {
+// The length of an array type, if it is a literal (the parser keeps its value)
+fn arr_size_literal(arr_typ: *tnode, out: *i64) bool = {
+	match (arr_size_node(arr_typ)) {
+	case let sn: *tnode =>
+		if (sn.kind != N_INT) { return false; };
 		*out = sn.ival;
 		return true;
+	case null => return false;
 	};
-	if (sn.kind == TK_INT) {
-		*out = parse_int_base(sn.ref, src).val;
-		return true;
-	};
-	return false;
 };
+
 // ============================================================================
 // Type Query Utilities
 // ============================================================================
@@ -348,7 +344,7 @@ type variadic_array_info = struct {
 };
 
 // Analyze variadic array literal initialization
-fn analyze_variadic_array(ty: nullable *tnode, init: nullable *tnode, src: *[*]u8) variadic_array_info = {
+fn analyze_variadic_array(ty: nullable *tnode, init: nullable *tnode) variadic_array_info = {
 	let info = variadic_array_info {
 		is_variadic = false,
 		elem_count = 0,
@@ -379,17 +375,7 @@ fn analyze_variadic_array(ty: nullable *tnode, init: nullable *tnode, src: *[*]u
 	info.arr_type = ty_nn;
 	info.arr_lit = init_nn;
 
-	// Try to extract size
-	if ((ty_nn.flags & F_INFERRED) != 0) {
-		info.size_is_literal = true;
-		info.size_literal = info.elem_count: i64;
-	} else {
-		let size_val: i64 = 0;
-		if (arr_size_literal(ty_nn, src, &size_val)) {
-			info.size_is_literal = true;
-			info.size_literal = size_val;
-		};
-	};
+	info.size_is_literal = arr_size_literal(ty_nn, &info.size_literal);
 
 	return info;
 };

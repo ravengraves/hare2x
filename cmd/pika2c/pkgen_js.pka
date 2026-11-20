@@ -590,7 +590,7 @@ fn js_emit_zero_array(g: *codegen, arr_ty: *tnode) void = {
 			"array missing element type");
 	};
 	let size_val: i64 = 0;
-	if (!arr_size_literal(arr_ty, g.t.src, &size_val)) {
+	if (!arr_size_literal(arr_ty, &size_val)) {
 		err_bref(arr_ty.ref, g.t.src, g.t.src_len,
 			"array size must be constant for zero initialization");
 	};
@@ -727,7 +727,7 @@ fn js_emit_static_decls(g: *codegen, fn_node: *tnode) void = {
 				emit_s(&g.em, "let ");
 				js_emit_static_name(g, node.ref);
 				e_assign(&g.em);
-				let varr = analyze_variadic_array(ty_opt, init, g.t.src);
+				let varr = analyze_variadic_array(ty_opt, init);
 				if (varr.is_variadic && varr.size_is_literal) {
 					js_arr_lit_fill(g, unwrap(varr.arr_lit), varr.size_literal, varr.elem_count, varr.arr_type);
 				} else if (varr.is_variadic) {
@@ -1145,7 +1145,7 @@ fn js_emit_static_add(g: *codegen, name: bref, ty: *tnode, is_static: bool) void
 	};
 	if (ty.kind == N_T_ARR) {
 		let arr_len: i64 = 0;
-		if (!arr_size_literal(ty, g.t.src, &arr_len)) { return; };
+		if (!arr_size_literal(ty, &arr_len)) { return; };
 		let elem_opt = t_first(ty);
 		if (elem_opt == null) { return; };
 		let elem_ty: *tnode = unwrap(elem_opt);
@@ -1187,7 +1187,7 @@ fn js_type_size(g: *codegen, ty: *tnode) i64 = {
 	let total: i64 = 1;
 	for (ty.kind == N_T_ARR) {
 		let arr_len: i64 = 0;
-		if (!arr_size_literal(ty, g.t.src, &arr_len)) {
+		if (!arr_size_literal(ty, &arr_len)) {
 			err_bref(ty.ref, g.t.src, g.t.src_len,
 				"gen_js: size() requires literal array size");
 			return 0;
@@ -1660,7 +1660,7 @@ fn js_expr_expected(g: *codegen, n: *tnode, expected: nullable *tnode) void = {
 		case let resolved: *tnode => exp_ty = resolved;
 		case null => void;
 		};
-		let varr = analyze_variadic_array(exp_ty, n, g.t.src);
+		let varr = analyze_variadic_array(exp_ty, n);
 		if (varr.is_variadic && varr.size_is_literal) {
 			js_arr_lit_fill(g, unwrap(varr.arr_lit), varr.size_literal, varr.elem_count, varr.arr_type);
 			return;
@@ -1697,7 +1697,7 @@ fn js_stmt(g: *codegen, n: *tnode) void = {
 		let has_type = let_child != null && is_type_kind(unwrap(let_child).kind);
 		let ty_opt: nullable *tnode = null;
 		if (has_type) { ty_opt = let_child; };
-		let varr = analyze_variadic_array(ty_opt, let_init, g.t.src);
+		let varr = analyze_variadic_array(ty_opt, let_init);
 		if (varr.is_variadic && varr.size_is_literal && varr.size_literal < varr.elem_count: i64) {
 			err_bref(n.ref, g.t.src, g.t.src_len,
 				"array literal has more elements than size");
@@ -2180,7 +2180,7 @@ fn js_def(g: *codegen, n: *tnode) void = {
 		track_ty = child;
 		child = t_next_nn(child);
 	};
-	let varr = analyze_variadic_array(ty_opt, child, g.t.src);
+	let varr = analyze_variadic_array(ty_opt, child);
 	if (varr.is_variadic && varr.size_is_literal) {
 		js_arr_lit_fill(g, unwrap(varr.arr_lit), varr.size_literal, varr.elem_count, varr.arr_type);
 	} else if (varr.is_variadic) {
@@ -2216,7 +2216,7 @@ fn js_global(g: *codegen, n: *tnode) void = {
 		track_ty = child;
 		init = t_next_nn(unwrap(child));
 	};
-	let varr = analyze_variadic_array(ty_opt, init, g.t.src);
+	let varr = analyze_variadic_array(ty_opt, init);
 	if (varr.is_variadic && varr.size_is_literal) {
 		js_arr_lit_fill(g, unwrap(varr.arr_lit), varr.size_literal, varr.elem_count, varr.arr_type);
 	} else if (varr.is_variadic) {

@@ -1,0 +1,35 @@
+// Arrays as the SYCL backend emits them: a length in any form of integer
+// literal, by a constant, or counted from the initializer ([_]T); the four
+// slicing forms of Hare, a[..] among them; and a pointer to an array as a
+// parameter, which is a pointer to its first element. `a[..]` was a parse
+// error and `p: *[4]u32` was emitted as `uint32_t[0]* p`.
+
+def K: size = 3;
+
+fn pick(p: *[4]u32, i: size) u32 = {
+	return p[i];
+};
+
+fn total(s: []u32) u32 = {
+	let t = 0u32;
+	for (let i = 0z; i < len(s); i += 1z) { t += s[i]; };
+	return t;
+};
+
+#[kernel] fn array_forms(
+	idx: sycl::id1,
+	#[global] #[read] input: *[*]u32,
+	#[global] #[write] output: *[*]u32,
+	N: size
+) void = {
+	let i = idx[0];
+	if (i < N) {
+		let u = input[i];
+		let a: [0o4]u32 = [u, u + 1u32, u + 2u32, u + 3u32];
+		let b: [K]u32 = [1u32, 2u32, 3u32];
+		let c: [_]u32 = [5u32, 6u32];
+		// 4u + 6, 3u + 6, u + 1, 2u + 1, u + (u % 4), 1..3, 6
+		output[i] = total(a[..]) + total(a[1..]) + total(a[1..2]) + total(a[..2])
+			+ pick(&a, (u % 4u32): size) + b[(u % 3u32): size] + c[1];
+	};
+};

@@ -659,27 +659,14 @@ fn sycl_emit_asgn_op(g: *codegen, tk: u16, ref: bref) void = {
 // For arrays: "float arr[4]" not "float[4] arr"
 fn sycl_emit_var_decl(g: *codegen, ty: *tnode, name: bref) void = {
 	if (ty.kind == N_T_ARR) {
-		// Emit: element_type name[size] or element_type name[] if inferred
+		// Emit: element_type name[length], the value of a literal or the name of a constant
 		let elem_ty = t_first_nn(ty);
+		let sn = t_next_nn(elem_ty);
 		sycl_emit_type(g, elem_ty);
 		e_sp(&g.em);
 		e_bref(&g.em, name);
 		e_c(&g.em, '[');
-		// Only emit size if not inferred from initializer
-		if ((ty.flags & F_INFERRED) == 0) {
-			// Array size is the second child (elem.next)
-			let size_node_opt = elem_ty.next;
-			if (size_node_opt != null) {
-				let sn = unwrap(size_node_opt);
-				// Check if it's a literal integer
-				if (sn.ref.length == 0 && sn.kind == N_INT) {
-					e_i(&g.em, sn.ival);
-				} else {
-					// Named constant
-					e_bref(&g.em, sn.ref);
-				};
-			};
-		};
+		if (sn.kind == N_INT) { e_i(&g.em, sn.ival); } else { e_bref(&g.em, sn.ref); };
 		e_c(&g.em, ']');
 	} else {
 		// Normal type: type name
@@ -1221,7 +1208,7 @@ fn sycl_type_eq_relaxed(g: *codegen, a: *tnode, b: *tnode) bool = {
 	let ta = sycl_resolve_type(g, a);
 	let tb = sycl_resolve_type(g, b);
 	if (ta.kind != N_T_ARR || tb.kind != N_T_ARR) { return false; };
-	if ((ta.flags & ~F_INFERRED) != (tb.flags & ~F_INFERRED)) { return false; };
+	if (ta.flags != tb.flags) { return false; };
 	let a_elem = t_first(ta);
 	let b_elem = t_first(tb);
 	if (a_elem == null || b_elem == null) { return false; };
@@ -1233,15 +1220,6 @@ fn sycl_type_eq_relaxed(g: *codegen, a: *tnode, b: *tnode) bool = {
 	let sb: *tnode = unwrap(b_size);
 	if (sa.kind == N_INT && sb.kind == N_INT) {
 		return sa.ival == sb.ival;
-	};
-	if (sa.kind == N_INT && sb.kind == TK_INT) {
-		return sa.ival == parse_int_base(sb.ref, g.t.src).val;
-	};
-	if (sa.kind == TK_INT && sb.kind == N_INT) {
-		return parse_int_base(sa.ref, g.t.src).val == sb.ival;
-	};
-	if (sa.kind == TK_INT && sb.kind == TK_INT) {
-		return parse_int_base(sa.ref, g.t.src).val == parse_int_base(sb.ref, g.t.src).val;
 	};
 	if (sa.ref.length != 0 && sb.ref.length != 0) {
 		return bref_eq(sa.ref, sb.ref, g.t.src);

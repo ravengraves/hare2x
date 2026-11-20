@@ -82,9 +82,18 @@ fn p_type(p: *parser) *tnode = {
 						type_wrapper_push(N_T_UARR, flags, 0);
 						continue;
 					};
+					// The length is an integer literal, the name of a constant, or _ for
+					// the count of the initializer. A literal is kept as its value, so
+					// that [0o100]T, [64z]T and [1_000]T reach every backend as a number.
 					let sz: nullable *tnode = null;
 					m_cap(&p.c, &sz);
 					let sz_nn = unwrap(sz);
+					if (sz_nn.kind == TK_INT) {
+						sz_nn = t_new_int(p.t, N_INT, parse_int_base(sz_nn.ref, p.t.src).val);
+					} else if (sz_nn.kind != TK_IDENT) {
+						err_bref(sz_nn.ref, p.t.src, p.t.src_len,
+							"array length must be an integer literal or the name of a constant");
+					};
 					m_need(&p.c, TK_RBRACKET);
 					let arr_flags = flags;
 					if (bref_match(sz_nn.ref, "_", p.t.src)) {

@@ -372,12 +372,6 @@ fn glsl_array_size_value(g: *codegen, arr_ty: *tnode, out: *i64) bool = {
 
 fn glsl_emit_array_size(g: *codegen, sn: *tnode) void = {
 	if (sn.kind == N_INT) { e_i(&g.em, sn.ival); return; };
-	if (sn.kind == TK_INT) {
-		let parsed = parse_int_base(sn.ref, g.t.src);
-		if (!parsed.ok) { glsl_err(g, sn.ref, "array size must be constant"); };
-		e_i(&g.em, parsed.val);
-		return;
-	};
 	if (sn.kind == N_ID) {
 		if (!glsl_is_const_id(g, sn.ref)) {
 			glsl_err(g, sn.ref, "array size must be constant");
@@ -1237,7 +1231,7 @@ fn glsl_emit_zero_array(g: *codegen, arr_ty: *tnode) void = {
 	let size_node = unwrap(elem).next;
 	if (size_node == null) { glsl_err(g, arr_ty.ref, "array size is required in GLSL"); };
 	let size_val: i64 = 0;
-	if (!arr_size_literal(arr_ty, g.t.src, &size_val)) {
+	if (!arr_size_literal(arr_ty, &size_val)) {
 		glsl_err(g, arr_ty.ref, "array size must be constant for zero initialization");
 	};
 	glsl_emit_type(g, unwrap(elem));
@@ -1880,32 +1874,11 @@ fn glsl_let(g: *codegen, n: *tnode, with_semicolon: bool) void = {
 			let elem = t_first(ty_nn);
 			if (elem == null) { glsl_err(g, n.ref, "array missing element type"); };
 			let arr_init_opt = init;
-			let inferred = (ty_nn.flags & F_INFERRED) != 0;
 		let size_val: i64 = 0;
-		let size_known = false;
-		if (inferred) {
-			if (arr_init_opt == null) {
-				glsl_err(g, n.ref, "inferred array requires array literal initializer");
-			};
-				let init_nn = unwrap(arr_init_opt);
-				if (init_nn.kind != N_ARR_LIT) {
-					glsl_err(g, init_nn.ref, "array initializer must be an array literal");
-				};
-				if ((init_nn.flags & F_VARIADIC) != 0) {
-					glsl_err(g, init_nn.ref, "variadic array literal requires explicit size in GLSL");
-				};
-				size_val = arr_lit_count(init_nn): i64;
-				size_known = true;
-			} else {
-				size_known = glsl_array_size_value(g, ty_nn, &size_val);
-			};
+		let size_known = glsl_array_size_value(g, ty_nn, &size_val);
 		glsl_emit_type(g, unwrap(elem));
 		ef1_b_raw(&g.em, " %", n.ref);
-		if (inferred) {
-			ef1_i(&g.em, "[%]", size_val);
-		} else {
-			glsl_emit_array_dims(g, ty_nn);
-		};
+		glsl_emit_array_dims(g, ty_nn);
 		if (!with_semicolon && arr_init_opt != null) {
 			glsl_err(g, n.ref, "array initializers are not supported in for-init");
 		};

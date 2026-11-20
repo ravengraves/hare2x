@@ -780,7 +780,7 @@ fn g_idx(g: *codegen, n: *tnode) void = {
 	let len_val: i64 = 0;
 	if (seq.kind == N_T_UARR) {
 		g_expr(g, idx);
-	} else if (g_int_lit(idx, &idx_val) && arr_size_literal(seq_ty, g.t.src, &len_val)) {
+	} else if (g_int_lit(idx, &idx_val) && arr_size_literal(seq_ty, &len_val)) {
 		if (idx_val >= len_val) {
 			err_bref(node_ref_down(idx), g.t.src, g.t.src_len, "index out of bounds");
 		};
@@ -838,7 +838,7 @@ fn g_slice(g: *codegen, n: *tnode) void = {
 	let lo_val: i64 = 0;
 	let hi_val: i64 = 0;
 	let len_val: i64 = 0;
-	let len_known = seq.kind == N_T_ARR && arr_size_literal(seq_ty, g.t.src, &len_val);
+	let len_known = seq.kind == N_T_ARR && arr_size_literal(seq_ty, &len_val);
 	let hi_known = len_known;
 	match (hi) {
 	case let h: *tnode => hi_known = g_int_lit(h, &hi_val);
@@ -1187,7 +1187,7 @@ fn g_let(g: *codegen, n: *tnode) void = {
 	case null => void;
 	};
 
-	let varr = analyze_variadic_array(ty, init, g.t.src);
+	let varr = analyze_variadic_array(ty, init);
 	if (varr.is_variadic && varr.size_is_literal && varr.size_literal < varr.elem_count: i64) {
 		err_bref(n.ref, g.t.src, g.t.src_len,
 			"array literal has more elements than size");
@@ -2052,7 +2052,7 @@ fn g_global(g: *codegen, n: *tnode) void = {
 		};
 	};
 
-	let varr = analyze_variadic_array(ty, init, g.t.src);
+	let varr = analyze_variadic_array(ty, init);
 	if (varr.is_variadic && varr.size_is_literal && varr.size_literal < varr.elem_count: i64) {
 		err_bref(n.ref, g.t.src, g.t.src_len,
 			"array literal has more elements than size");
