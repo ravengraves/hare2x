@@ -667,13 +667,9 @@ fn p_postfix(p: *parser) *tnode = {
 	let expr: *tnode = p_primary(p);
 	let call_node: *tnode = p.t.root;
 	let arg_node: *tnode = p.t.root;
-	let slice_node: *tnode = p.t.root;
-	let slice_end: nullable *tnode = null;
 	let idx_node: *tnode = p.t.root;
 	let fld_node: *tnode = p.t.root;
 	let field_nn: *tnode = p.t.root;
-	let zero_node: *tnode = p.t.root;
-	let idx_expr: *tnode = p.t.root;
 
 	for (!cur_eof(&p.c)) {
 		let k = m_peek_kind(&p.c);
@@ -692,39 +688,22 @@ fn p_postfix(p: *parser) *tnode = {
 			continue;
 		};
 		if (k == TK_LBRACKET) {
+			// a[i] or, as in Hare, a[lo..hi], a[lo..], a[..hi], a[..]. A slice node
+			// holds 0 for a missing start and no third child for a missing end.
 			m_kind(&p.c, TK_LBRACKET);
-			if (m_peek_is(&p.c, TK_DOTDOT)) {
-				m_kind(&p.c, TK_DOTDOT);
-				slice_end = p_expr(p, 1);
-				m_need(&p.c, TK_RBRACKET);
-				slice_node = t_new(p.t, N_SLICE);
-				t_append(slice_node, expr);
-				zero_node = t_new(p.t, N_INT);
-				zero_node.ival = 0;
-				t_append(slice_node, zero_node);
-				t_append(slice_node, unwrap(slice_end));
-				expr = slice_node;
-				continue;
-			};
-			idx_expr = p_expr(p, 1);
-			if (m_peek_is(&p.c, TK_DOTDOT)) {
-				m_kind(&p.c, TK_DOTDOT);
-				slice_end = null;
-				if (!m_peek_is(&p.c, TK_RBRACKET)) {
-					slice_end = p_expr(p, 1);
-				};
-				m_need(&p.c, TK_RBRACKET);
-				slice_node = t_new(p.t, N_SLICE);
-				t_append(slice_node, expr);
-				t_append(slice_node, idx_expr);
-				match (slice_end) { case let e: *tnode => t_append(slice_node, e); case null => void; };
-				expr = slice_node;
-				continue;
-			};
-			m_need(&p.c, TK_RBRACKET);
 			idx_node = t_new(p.t, N_IDX);
 			t_append(idx_node, expr);
-			t_append(idx_node, idx_expr);
+			if (m_peek_is(&p.c, TK_DOTDOT)) {
+				t_append(idx_node, t_new_int(p.t, N_INT, 0));
+			} else {
+				t_append(idx_node, p_expr(p, 1));
+			};
+			if (m_peek_is(&p.c, TK_DOTDOT)) {
+				m_kind(&p.c, TK_DOTDOT);
+				idx_node.kind = N_SLICE;
+				if (!m_peek_is(&p.c, TK_RBRACKET)) { t_append(idx_node, p_expr(p, 1)); };
+			};
+			m_need(&p.c, TK_RBRACKET);
 			expr = idx_node;
 			continue;
 		};
