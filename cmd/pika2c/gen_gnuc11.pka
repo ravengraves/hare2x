@@ -184,7 +184,6 @@ fn c_prelude(em: *emitter) void = {
 	emit_s(em, "extern void rt_abort_fixed(hare_str*,uint64_t,uint64_t,uint64_t) __attribute__((noreturn));\n");
 	emit_s(em, "extern int rt_strcmp(hare_str a, hare_str b);\n");
 	emit_s(em, "extern void rt_memset(void* dst, int val, size_t n);\n");
-	emit_s(em, "#define HARE_BOUNDS_CHECK(i,len) ((void)((size_t)(i)>=(size_t)(len)?(rt_abort_fixed(&__hare_file,0,0,0),0):0))\n");
 	emit_s(em, "#define HARE_ARRAY_LEN(x) (sizeof(x)/sizeof((x)[0]))\n");
 	emit_s(em, "#endif // PIKA_PRELUDE_H\n");
 	e_nl(em);
@@ -204,7 +203,6 @@ fn c_rt_decls(em: *emitter) void = {
 	emit_s(em, "#define HARE_ASSERT(c,m) do { if (!(c)) rt_abort(&__hare_file,0,0,(m)); } while(0)\n");
 	emit_s(em, "#define HARE_ASSERT_FIXED(c,i) do { if (!(c)) rt_abort_fixed(&__hare_file,0,0,(i)); } while(0)\n");
 	emit_s(em, "#define HARE_ARRAY_LEN(x) (sizeof(x)/sizeof((x)[0]))\n");
-	emit_s(em, "#define HARE_BOUNDS_CHECK(i,len) ((void)((size_t)(i)>=(size_t)(len)?(rt_abort_fixed(&__hare_file,0,0,0),0):0))\n");
 	emit_s(em, "#endif // PIKA_RT_DECLS_H\n");
 	e_nl(em);
 };
@@ -927,15 +925,6 @@ fn g_un(g: *codegen, n: *tnode) void = {
 	};
 	if (un_array_decays(g, n)) {
 		g_expr(g, inner);
-		return;
-	};
-	if (op == TK_AMP && inner.kind == N_IDX && g_seq_of(g, t_first_nn(inner)).kind == N_T_UARR) {
-		// Nothing to check: plain pointer arithmetic, written as it always was
-		let base = t_first_nn(inner);
-		emit_s(&g.em, "((");
-		g_expr(g, base);
-		g_emit_expr_paren(g, ") + (", t_next_nn(base));
-		e_c(&g.em, ')');
 		return;
 	};
 	if (op == TK_MINUS && int_lit_is_i64_min_magnitude(inner, g.t.src)) {
