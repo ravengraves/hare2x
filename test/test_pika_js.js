@@ -20,9 +20,12 @@ if (!fs.existsSync(runtimePath)) {
 }
 
 const runtime = fs.readFileSync(runtimePath, "utf8");
+// pika_c_*.pka test what only the C backend can represent (a u64 of 2^63 or
+// more is a negative JS number here); test_pika2c.sh runs them.
 const tests = fs
 	.readdirSync(testDir, { withFileTypes: true })
 	.filter((entry) => entry.isFile() && entry.name.endsWith(".pka"))
+	.filter((entry) => !entry.name.startsWith("pika_c_"))
 	.map((entry) => path.join(testDir, entry.name))
 	.sort();
 
@@ -179,6 +182,85 @@ if (gen2 === null || gen3 === null) {
 } else {
 	fail += 1;
 	console.log("FAIL (output differs)");
+}
+
+// pika2c compiled to JS has to give the output of the native pika2c, in
+// every backend. The fixed point above only exercises the JS backend on
+// pika2c itself; the GLSL sources go through the dictionaries of the GLSL
+// backend, which pika2c compiled to JS could not read (`&d.entries[i]`).
+function compareHosted(name, jsPath, input) {
+	process.stdout.write(`Testing js-hosted ${name}... `);
+	const native = spawnSync(pika2c, [], {
+		input,
+		encoding: "utf8",
+		maxBuffer: 50 * 1024 * 1024,
+	});
+	const hosted = spawnSync(process.execPath, [jsPath], {
+		input,
+		encoding: "utf8",
+		maxBuffer: 50 * 1024 * 1024,
+	});
+	if (native.status !== 0) {
+		fail += 1;
+		console.log("FAIL (native pika2c rejects the source)");
+		return;
+	}
+	if (hosted.status !== 0) {
+		fail += 1;
+		console.log("FAIL (runtime)");
+		if (hosted.stderr) {
+			process.stdout.write(hosted.stderr.split("\n").slice(0, 8).join("\n") + "\n");
+		}
+		return;
+	}
+	if (hosted.stdout !== native.stdout) {
+		fail += 1;
+		console.log("FAIL (output differs from the native pika2c)");
+		return;
+	}
+	pass += 1;
+	console.log("PASS");
+}
+
+console.log("");
+console.log("=== pika2c JS-Hosted Output Tests ===");
+if (gen1 === null) {
+	fail += 1;
+	console.log("FAIL (missing js gen1)");
+} else {
+	const hostedPath = path.join(os.tmpdir(), `pika_js_hosted_${process.pid}.js`);
+	fs.writeFileSync(hostedPath, `${runtime}\n${gen1}`, "utf8");
+	const glslDir = path.join(root, "test", "glsl");
+	const glslPrelude = fs.readFileSync(path.join(root, "glsl", "gl.pka"), "utf8");
+	const glslSources = fs
+		.readdirSync(glslDir)
+		.filter((file) => /_(vertex|fragment)\.pka$/.test(file))
+		.sort();
+	for (const file of glslSources) {
+		const stage = file.endsWith("_vertex.pka") ? "vertex" : "fragment";
+		const source = fs.readFileSync(path.join(glslDir, file), "utf8");
+		compareHosted(`glsl ${file}`, hostedPath, `-T glsl\n-S ${stage}\n${source}\n${glslPrelude}`);
+	}
+	// The other backends: sources that index what has no known type (a
+	// return inside a match expression in pika2c), and literals that do not
+	// fit 32 bits or a double (pika2c as JS computed their digits wrong).
+	const hostedSamples = [
+		["c", "", path.join(testDir, "slices.pka")],
+		["c", "", path.join(testDir, "tagged.pka")],
+		["c", "", path.join(testDir, "pika_run_slice_bounds.pka")],
+		["c", "", path.join(testDir, "pika_run_addr_of_element.pka")],
+		["c", "", path.join(testDir, "pika_c_run_literal_wide.pka")],
+		["c", "", path.join(testDir, "pika_run_literal_limits.pka")],
+		["js", "-T js\n", path.join(testDir, "pika_run_literal_limits.pka")],
+		["sycl", "-T sycl\n", path.join(root, "test", "sycl", "076_smoketest.pka")],
+		["sycl", "-T sycl\n", path.join(root, "test", "sycl", "084_wide_literals.pka")],
+		["sycl", "-T sycl\n", path.join(root, "test", "sycl", "088_helper_slice_checks.pka")],
+	];
+	for (const [mode, directive, file] of hostedSamples) {
+		const source = fs.readFileSync(file, "utf8");
+		compareHosted(`${mode} ${path.basename(file)}`, hostedPath, `${directive}${source}`);
+	}
+	fs.unlinkSync(hostedPath);
 }
 
 console.log("");

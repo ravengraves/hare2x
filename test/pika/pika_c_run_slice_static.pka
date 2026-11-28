@@ -1,0 +1,14 @@
+// pika_c_run_slice_static.pka - with literal bounds the slice of an array of
+// literal length is a constant in C, so it can initialize a static.
+// (The JS backend does not keep a static slice; this test is for C alone.)
+
+fn windowed(i: size) i32 = {
+	static let buf: [4]i32 = [5, 6, 7, 8];
+	static let view: []i32 = buf[1..];
+	static let all: []i32 = buf[..];
+	return view[i] + all[i];
+};
+
+export fn main() void = {
+	assert(windowed(0) == 6 + 5 && windowed(2) == 8 + 7);
+};

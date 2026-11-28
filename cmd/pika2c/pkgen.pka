@@ -218,6 +218,161 @@ fn vars_register(g: *codegen, key: bref, val: u64) void = {
 
 // Target-specific mapping helpers live in gen_gnuc11.pka and gen_js.pka.
 
+// --- Codegen: Integer literals of 2^63 and more ---
+// tnode.ival is an i64, so the value of a literal of 2^63 or more is kept
+// as a negative number, and a backend that prints ival gives the literal a
+// minus sign: 18446744073709551615 came out as -1. That is the right bit
+// pattern where the place is a u64 and the wrong value everywhere else
+// (`let x = 18446744073709551615;`, an f64). The C and SYCL backends write
+// such a literal as an unsigned constant instead. The value is taken from
+// the source text, which is also exact when pika2c runs as JavaScript.
+
+// True for a literal from the source whose value is 2^63 or more
+fn int_lit_is_wide(n: *tnode, src: *[*]u8) bool = {
+	if (n.kind != N_INT || n.ref.length == 0) { return false; };
+	let hi: u64 = 0;
+	let lo: u64 = 0;
+	if (!int_lit_halves(n.ref, src, &hi, &lo)) { return false; };
+	return hi >= 2147483648;
+};
+
+// True for a literal from the source whose value is exactly 2^63, the
+// magnitude of the smallest i64. With a minus sign it is that value, which
+// has no literal in C: -9223372036854775808 is the negation of a constant
+// that does not fit a signed type.
+fn int_lit_is_i64_min_magnitude(n: *tnode, src: *[*]u8) bool = {
+	if (n.kind != N_INT || n.ref.length == 0) { return false; };
+	let hi: u64 = 0;
+	let lo: u64 = 0;
+	if (!int_lit_halves(n.ref, src, &hi, &lo)) { return false; };
+	return hi == 2147483648 && lo == 0;
+};
+
+fn e_hex_half(em: *emitter, half_val: u64, pad: bool) void = {
+	let buf: [8]u8 = [0...];
+	let v = half_val;
+	let i = 8z;
+	for (i > 0) {
+		i -= 1;
+		let digit = (v % 16): u8;
+		if (digit < 10) {
+			buf[i] = ('0': u8) + digit;
+		} else {
+			buf[i] = ('a': u8) + digit - 10;
+		};
+		v /= 16;
+	};
+	let start = 0z;
+	if (!pad) {
+		for (start < 7 && buf[start] == '0') { start += 1; };
+	};
+	for (let j = start; j < 8; j += 1) {
+		e_c(em, buf[j]);
+	};
+};
+
+// The digits of a wide literal as an unsigned constant of the target: a
+// decimal literal as it is written, without underscores and leading zeros
+// (which would make it octal in C), any other base in hex.
+fn e_int_lit_wide(em: *emitter, n: *tnode, src: *[*]u8) void = {
+	let r = n.ref;
+	let prefixed = false;
+	if (r.length >= 2 && src[r.pos] == '0') {
+		let prefix_c = src[r.pos + 1];
+		prefixed = prefix_c == 'x' || prefix_c == 'X' || prefix_c == 'o' || prefix_c == 'O' ||
+			prefix_c == 'b' || prefix_c == 'B';
+	};
+	if (prefixed) {
+		let hi: u64 = 0;
+		let lo: u64 = 0;
+		int_lit_halves(r, src, &hi, &lo);
+		emit_s(em, "0x");
+		e_hex_half(em, hi, false);
+		e_hex_half(em, lo, true);
+		return;
+	};
+	let leading = true;
+	for (let i = 0z; i < r.length; i += 1) {
+		let c = src[r.pos + i];
+		if (c == '_') { continue; };
+		if (leading && c == '0') { continue; };
+		leading = false;
+		e_c(em, c);
+	};
+};
+
+// --- Codegen: Integer literals, from their digits ---
+// tnode.ival is the value of a literal, and printing it (e_i, e_hex) is
+// right in the native pika2c. pika2c compiled to JavaScript computes ival in
+// doubles and prints it with 32-bit bitwise operators: 0xffffffff came out
+// as 0xf, and 9223372036854775807 as 9223372036854778606. The functions
+// below print what e_hex and e_i print, from the source text of the literal
+// through int_lit_halves, which is exact in both.
+
+// Decimal digits of hi * 2^32 + lo. (The divisor is a variable with a type:
+// the JS backend emits `x / 10` as a division of doubles, and truncates
+// only when it knows that both operands are integers.)
+fn e_halves_dec(em: *emitter, hi_in: u64, lo_in: u64) void = {
+	let half: u64 = 4294967296;
+	let ten: u64 = 10;
+	let hi: u64 = hi_in;
+	let lo: u64 = lo_in;
+	let buf: [20]u8 = [0...];
+	let i = 20z;
+	for (true) {
+		// One step of the division by 10; cur is below 10 * 2^32
+		let cur: u64 = (hi % ten) * half + lo;
+		hi = hi / ten;
+		lo = cur / ten;
+		i -= 1;
+		buf[i] = ('0': u8) + (cur % ten): u8;
+		if (hi == 0 && lo == 0) { break; };
+	};
+	for (let j = i; j < 20; j += 1) {
+		e_c(em, buf[j]);
+	};
+};
+
+// The value of a literal in hex, as e_hex prints n.ival
+fn e_int_lit_hex(em: *emitter, n: *tnode, src: *[*]u8) void = {
+	let hi: u64 = 0;
+	let lo: u64 = 0;
+	if (n.ref.length == 0 || !int_lit_halves(n.ref, src, &hi, &lo)) {
+		e_hex(em, n.ival: u64);
+		return;
+	};
+	emit_s(em, "0x");
+	if (hi != 0) {
+		e_hex_half(em, hi, false);
+		e_hex_half(em, lo, true);
+	} else {
+		e_hex_half(em, lo, false);
+	};
+};
+
+// The value of a literal in decimal, as e_i prints n.ival: a literal of 2^63
+// or more as the negative number its bit pattern is as an i64.
+fn e_int_lit_dec(em: *emitter, n: *tnode, src: *[*]u8) void = {
+	let half: u64 = 4294967296;
+	let hi: u64 = 0;
+	let lo: u64 = 0;
+	if (n.ref.length == 0 || !int_lit_halves(n.ref, src, &hi, &lo)) {
+		e_i(em, n.ival);
+		return;
+	};
+	if (hi >= 2147483648) {
+		// 2^64 - value
+		e_c(em, '-');
+		hi = half - 1 - hi;
+		if (lo == 0) {
+			hi += 1;
+		} else {
+			lo = half - lo;
+		};
+	};
+	e_halves_dec(em, hi, lo);
+};
+
 // --- Codegen: Expressions ---
 fn type_is_ptr_uarr(ty: *tnode) bool = {
 	if (ty.kind != N_T_PTR) { return false; };
@@ -522,6 +677,20 @@ fn type_eq(g: *codegen, a: *tnode, b: *tnode) bool = {
 	return true;
 };
 
+// Source position of an expression whose node has no token of its own (an
+// index, a slicing): the first token below it, following first children.
+// (node_ref_first pushes all children of a node on a 64-entry stack and
+// aborts on a longer block.)
+fn node_ref_down(n: *tnode) bref = {
+	let cur: *tnode = n;
+	for (bref_is_empty(cur.ref)) {
+		let child = t_first(cur);
+		if (child == null) { break; };
+		cur = unwrap(child);
+	};
+	return cur.ref;
+};
+
 fn node_ref_first(root: *tnode) bref = {
 	let stack: [64]uintptr = [0...];
 	let top: size = 0;
@@ -548,8 +717,17 @@ fn node_ref_first(root: *tnode) bref = {
 fn resolve_alias_type(g: *codegen, ty: *tnode) nullable *tnode = {
 	let t: *tnode = ty;
 	let depth = 0;
-	for (depth < 10 && t.kind == N_T_ALIAS) {
+	for (depth < 10 && (t.kind == N_T_ALIAS || t.kind == N_T_QUAL)) {
 		let type_def = dict_get_bref(&g.types, t.ref);
+		if (t.kind == N_T_QUAL) {
+			// mod::name is the mod_name a module header declares; a type
+			// that comes from elsewhere (sycl::id1) stays as it is.
+			let mod_ref = bref_empty();
+			let member_ref = bref_empty();
+			tqual_parts(g, t, &mod_ref, &member_ref);
+			type_def = dict_get_qual_bref(&g.types, mod_ref, member_ref);
+			if (type_def == 0) { return t; };
+		};
 		if (type_def == 0) { return null; };
 		t = type_def: uintptr: *tnode;
 		depth += 1;
@@ -833,6 +1011,11 @@ fn get_expr_type(g: *codegen, n: *tnode) nullable *tnode = {
 			// Create slice type from array element type
 			if (result != null) {
 				let at: *tnode = unwrap(result);
+				// `type ints = []i32;`: what is sliced is the slice
+				match (resolve_alias_type(g, at)) {
+				case let at_resolved: *tnode => at = at_resolved;
+				case null => void;
+				};
 				if (at.kind == N_T_ARR || at.kind == N_T_UARR) {
 					// Array slicing: result is slice of element type
 					let arr_slice_ty = t_new(g.t, N_T_SLICE);
@@ -849,11 +1032,24 @@ fn get_expr_type(g: *codegen, n: *tnode) nullable *tnode = {
 					// Slice slicing: result is same slice type
 					result = at;
 				} else if (at.kind == N_T_PTR) {
-					// Check for pointer to unbounded array (*[*]T)
-					let uarr_inner = t_first(at);
-					if (uarr_inner != null && unwrap(uarr_inner).kind == N_T_UARR) {
-						let uarr: *tnode = unwrap(uarr_inner);
-						let uarr_elem = t_first(uarr);
+					// A pointer to an unbounded array (*[*]T), to an array
+					// (*[N]T) or to a slice (*[]T): slicing goes through the
+					// pointer and gives a slice of the elements.
+					let pointee: *tnode = at;
+					for (pointee.kind == N_T_PTR) {
+						match (t_first(pointee)) {
+						case let pointee_inner: *tnode => pointee = pointee_inner;
+						case null => break;
+						};
+						match (resolve_alias_type(g, pointee)) {
+						case let pointee_resolved: *tnode => pointee = pointee_resolved;
+						case null => break;
+						};
+					};
+					if (pointee.kind == N_T_SLICE) {
+						result = pointee;
+					} else if (pointee.kind == N_T_UARR || pointee.kind == N_T_ARR) {
+						let uarr_elem = t_first(pointee);
 						if (uarr_elem != null) {
 							let uarr_slice_ty = t_new(g.t, N_T_SLICE);
 							let uarr_e: *tnode = unwrap(uarr_elem);
@@ -1608,26 +1804,52 @@ fn match_case_yield_type(
 	return;
 };
 
-fn get_array_size(g: *codegen, arr: *tnode) nullable *tnode = {
-	let t: *tnode = match (get_expr_type(g, arr)) {
+// The array, slice or unbounded array behind the aliases and pointers of the
+// type of an expression. kind is 0 for any other type and for a type that is
+// not known here: ty is then null, or names a type from elsewhere (sycl::id1).
+type g_seq = struct {
+	kind: u16,
+	ptrs: i64,
+	ty: nullable *tnode,
+};
+
+fn g_seq_of(g: *codegen, arr: *tnode) g_seq = {
+	let seq = g_seq { kind = 0, ptrs = 0, ty = null };
+	let cur: *tnode = match (get_expr_type(g, arr)) {
 	case let ty: *tnode => yield ty;
-	case null => return null;
+	case null => return seq;
 	};
-	if (t.kind == N_T_ARR) {
-		if ((t.flags & F_INFERRED) != 0) { return null; };
-		return arr_size_node(t);
-	};
-	if (t.kind == N_T_PTR) {
-		match (t_first(t)) {
-		case let inner: *tnode =>
-			if (inner.kind == N_T_ARR) {
-				if ((inner.flags & F_INFERRED) != 0) { return null; };
-				return arr_size_node(inner);
-			};
-		case null => void;
+	for (true) {
+		match (resolve_alias_type(g, cur)) {
+		case let resolved: *tnode => cur = resolved;
+		case null => return seq;
 		};
+		if (cur.kind != N_T_PTR) { break; };
+		match (t_first(cur)) {
+		case let inner: *tnode => cur = inner;
+		case null => return seq;
+		};
+		seq.ptrs += 1;
 	};
-	return null;
+	seq.ty = cur;
+	if (cur.kind == N_T_ARR || cur.kind == N_T_SLICE || cur.kind == N_T_UARR) {
+		seq.kind = cur.kind;
+	};
+	return seq;
+};
+
+// In the C and SYCL output an array is the pointer to its first element, and
+// so is a pointer to an array. So &a is a (true: the operand stands alone),
+// and *p has nothing to give but p[i].
+fn un_array_decays(g: *codegen, n: *tnode) bool = {
+	let op = n.ival: u16;
+	if (op != TK_AMP && op != TK_STAR) { return false; };
+	let seq = g_seq_of(g, t_first_nn(n));
+	if (op == TK_STAR && seq.ptrs == 1 && (seq.kind == N_T_ARR || seq.kind == N_T_UARR)) {
+		err_bref(n.ref, g.t.src, g.t.src_len,
+			"cannot dereference a pointer to an array (index it: p[i])");
+	};
+	return op == TK_AMP && seq.kind == N_T_ARR && seq.ptrs == 0;
 };
 
 fn resolve_exhaustive_type(g: *codegen, val: *tnode) nullable *tnode = {

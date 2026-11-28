@@ -1,0 +1,8 @@
+// EXPECT: 6:6: error: integer literal 128 does not fit in i8 (range -128 to 127)
+// Assignment to a variable of a declared type
+
+export fn main() void = {
+	let x: i8 = 0;
+	x = 128;
+	assert(x < 0i8);
+};

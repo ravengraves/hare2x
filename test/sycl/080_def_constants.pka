@@ -1,0 +1,50 @@
+
+// Module-level def constants: float and integer types, with and without a
+// type annotation, used in a device function, in a kernel, as an array
+// size and in another def
+
+def SCALE = 2.5f32;
+def OFFSET: f32 = 10.0f32;
+def TAPS: size = 4;
+def MASK = 0x0Fu32;
+def SHIFT: i32 = -3i32;
+def COUNT = 3;
+def TWICE = COUNT * 2;
+
+fn masked(i: u32) u32 = {
+	return i & MASK;
+};
+
+// 10 * v + 16 + (i & 15)
+fn def_eval(v: f32, i: u32) f32 = {
+	let taps: [TAPS]f32 = [0.0f32...];
+	let j: size = 0z;
+	for (j < TAPS) {
+		taps[j] = v;
+		j += 1z;
+	};
+	let sum: f32 = 0.0f32;
+	j = 0z;
+	for (j < TAPS) {
+		sum += taps[j];
+		j += 1z;
+	};
+	return sum * SCALE + OFFSET + (masked(i): f32)
+		+ (SHIFT: f32) + (COUNT: f32) + (TWICE: f32);
+};
+
+#[kernel] fn def_constants(
+	idx: sycl::id1,
+	#[global] #[read] input: *[*]f32,
+	#[global] #[write] output: *[*]f32,
+	N: size
+) void = {
+	let i = idx[0];
+	if (i < N) {
+		let extra: f32 = 0.0f32;
+		if (i % TAPS == 0z) {
+			extra = OFFSET;
+		};
+		output[i] = def_eval(input[i], (i: u32)) + extra;
+	};
+};

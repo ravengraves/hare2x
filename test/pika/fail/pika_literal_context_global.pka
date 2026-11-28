@@ -1,0 +1,8 @@
+// EXPECT: 4:18: error: integer literal 32768 does not fit in i16 (range -32768 to 32767)
+// A module-level variable with a type annotation
+
+let limit: i16 = 32768;
+
+export fn main() void = {
+	assert(limit < 0i16);
+};

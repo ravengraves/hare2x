@@ -1,5 +1,5 @@
 // main.ha - Pika transpiler entry point
-// Pipeline: stdin -> pklex -> pkparse -> pkgen -> pkgen_gnuc11/pkgen_js -> stdout
+// Pipeline: stdin -> pklex -> pkparse -> pkcheck -> pkgen -> pkgen_gnuc11/pkgen_js -> stdout
 
 use rt;
 
@@ -247,6 +247,8 @@ export fn main() void = {
 		match_tmp = 0,
 	};
 	gen_init(&g, &t);
+	// Checks that need the whole tree, the same for every target
+	check_int_contexts(&g);
 	// Set prefix (points into original srcbuf, not the tree's adjusted src)
 	if (prefix.length > 0) {
 		g.prefix = prefix;

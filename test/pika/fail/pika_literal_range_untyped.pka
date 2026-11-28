@@ -1,0 +1,8 @@
+// EXPECT: 6:15: error: integer literal does not fit in 64 bits
+// A literal without a suffix takes the type its context gives it, and no
+// integer type is wider than 64 bits. 2^64 used to wrap to 0.
+
+export fn main() void = {
+	let x: u64 = 18446744073709551616;
+	assert(x == 0u64);
+};

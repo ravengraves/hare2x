@@ -372,12 +372,6 @@ fn glsl_array_size_value(g: *codegen, arr_ty: *tnode, out: *i64) bool = {
 
 fn glsl_emit_array_size(g: *codegen, sn: *tnode) void = {
 	if (sn.kind == N_INT) { e_i(&g.em, sn.ival); return; };
-	if (sn.kind == TK_INT) {
-		let parsed = parse_int_base(sn.ref, g.t.src);
-		if (!parsed.ok) { glsl_err(g, sn.ref, "array size must be constant"); };
-		e_i(&g.em, parsed.val);
-		return;
-	};
 	if (sn.kind == N_ID) {
 		if (!glsl_is_const_id(g, sn.ref)) {
 			glsl_err(g, sn.ref, "array size must be constant");
@@ -1237,7 +1231,7 @@ fn glsl_emit_zero_array(g: *codegen, arr_ty: *tnode) void = {
 	let size_node = unwrap(elem).next;
 	if (size_node == null) { glsl_err(g, arr_ty.ref, "array size is required in GLSL"); };
 	let size_val: i64 = 0;
-	if (!arr_size_literal(arr_ty, g.t.src, &size_val)) {
+	if (!arr_size_literal(arr_ty, &size_val)) {
 		glsl_err(g, arr_ty.ref, "array size must be constant for zero initialization");
 	};
 	glsl_emit_type(g, unwrap(elem));
@@ -1531,27 +1525,30 @@ fn glsl_block(g: *codegen, n: *tnode) void = {
 	e_block_end(&g.em);
 };
 
+// The parser chains `else if`: the else part of an if is the next N_IF. Walk
+// the chain as g_if does; stopping after the first `else if` dropped every
+// branch that followed it.
 fn glsl_if(g: *codegen, n: *tnode) void = {
-	let cond = t_first_nn(n);
-	let then_block = t_next_nn(cond);
-	e_if(&g.em);
-	glsl_expr(g, cond);
-	e_paren_close_sp(&g.em);
-	glsl_block(g, then_block);
-	let else_part = then_block.next;
-	if (else_part != null) {
-		e_else(&g.em);
-		if (unwrap(else_part).kind == N_IF) {
-			e_if(&g.em);
-			let econd = t_first_nn(unwrap(else_part));
-			glsl_expr(g, econd);
-			e_paren_close_sp(&g.em);
-			let eblock = t_next_nn(econd);
-			glsl_block(g, eblock);
-			return;
+	let current: *tnode = n;
+	for (true) {
+		let cond = t_first_nn(current);
+		let then_block = t_next_nn(cond);
+		e_if(&g.em);
+		glsl_expr(g, cond);
+		e_paren_close_sp(&g.em);
+		glsl_block(g, then_block);
+		match (then_block.next) {
+		case let else_part: *tnode =>
+			e_else(&g.em);
+			if (else_part.kind == N_IF) {
+				current = else_part;
+			} else {
+				e_sp(&g.em);
+				glsl_block(g, else_part);
+				break;
+			};
+		case null => break;
 		};
-		e_sp(&g.em);
-		glsl_block(g, unwrap(else_part));
 	};
 };
 
@@ -1840,6 +1837,13 @@ fn glsl_emit_assign_expr(g: *codegen, expr: *tnode) void = {
 };
 
 fn glsl_let(g: *codegen, n: *tnode, with_semicolon: bool) void = {
+	// `static let` keeps its value from one call to the next. It was
+	// emitted as an ordinary local, which starts from its initializer in
+	// every call. A shader has no static storage to emit instead.
+	if ((n.flags & F_STATIC) != 0) {
+		glsl_err(g, n.ref,
+			"static let is not supported in GLSL: a shader has no static storage (pass the state as a parameter, or use a uniform)");
+	};
 	let child = t_first(n);
 	let ty: nullable *tnode = null;
 	let init: nullable *tnode = null;
@@ -1870,32 +1874,11 @@ fn glsl_let(g: *codegen, n: *tnode, with_semicolon: bool) void = {
 			let elem = t_first(ty_nn);
 			if (elem == null) { glsl_err(g, n.ref, "array missing element type"); };
 			let arr_init_opt = init;
-			let inferred = (ty_nn.flags & F_INFERRED) != 0;
 		let size_val: i64 = 0;
-		let size_known = false;
-		if (inferred) {
-			if (arr_init_opt == null) {
-				glsl_err(g, n.ref, "inferred array requires array literal initializer");
-			};
-				let init_nn = unwrap(arr_init_opt);
-				if (init_nn.kind != N_ARR_LIT) {
-					glsl_err(g, init_nn.ref, "array initializer must be an array literal");
-				};
-				if ((init_nn.flags & F_VARIADIC) != 0) {
-					glsl_err(g, init_nn.ref, "variadic array literal requires explicit size in GLSL");
-				};
-				size_val = arr_lit_count(init_nn): i64;
-				size_known = true;
-			} else {
-				size_known = glsl_array_size_value(g, ty_nn, &size_val);
-			};
+		let size_known = glsl_array_size_value(g, ty_nn, &size_val);
 		glsl_emit_type(g, unwrap(elem));
 		ef1_b_raw(&g.em, " %", n.ref);
-		if (inferred) {
-			ef1_i(&g.em, "[%]", size_val);
-		} else {
-			glsl_emit_array_dims(g, ty_nn);
-		};
+		glsl_emit_array_dims(g, ty_nn);
 		if (!with_semicolon && arr_init_opt != null) {
 			glsl_err(g, n.ref, "array initializers are not supported in for-init");
 		};

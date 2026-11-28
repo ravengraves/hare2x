@@ -1,0 +1,31 @@
+// pika_run_unary_nested.pka - nested unary operators keep their grouping
+
+fn negate_twice(a: i32) i32 = {
+	return -(-a);
+};
+
+fn negate_cast(a: i64) i32 = {
+	return -((-a): i32);
+};
+
+fn invert_negated(a: i32) i32 = {
+	return ~(-a);
+};
+
+fn negate_inverted(a: i32) i32 = {
+	return -(~a);
+};
+
+fn not_twice(a: bool) bool = {
+	return !(!a);
+};
+
+export fn main() void = {
+	assert(negate_twice(7) == 7);
+	assert(negate_twice(-7) == -7);
+	assert(negate_cast(9i64) == 9);
+	assert(invert_negated(5) == 4);
+	assert(negate_inverted(5) == 6);
+	assert(not_twice(true));
+	assert(!not_twice(false));
+};

@@ -1,0 +1,7 @@
+// EXPECT: 5:14: error: integer literal 256u8 does not fit in u8 (range 0 to 255)
+// A typed literal must fit its type; this used to become (uint8_t)256.
+
+export fn main() void = {
+	let x: u8 = 256u8;
+	assert(x == 0u8);
+};

@@ -3,5 +3,6 @@ use rt;
 
 export fn _main() void = {
 	let arr: [3]i32 = [1, 2, 3];
-	let x = arr[5];  // out of bounds
+	let i: size = 5;
+	let x = arr[i];  // out of bounds
 };

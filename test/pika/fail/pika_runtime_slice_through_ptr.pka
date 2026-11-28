@@ -1,0 +1,12 @@
+// EXPECT-ABORT: <stdin>:10:4: slice or array access out of bounds
+// An element of the slice a pointer refers to is checked against its
+// length. (`p[i]` was emitted as `(*p)[i]`, an index of the struct.)
+export fn _main() void = {
+	let a: [4]i32 = [1, 2, 3, 4];
+	let s: []i32 = a[0..2];
+	let p = &s;
+	let i: size = 2;
+	assert(p[1] == 2);
+	p[i] = 30;
+	assert(a[2] == 30);
+};

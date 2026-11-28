@@ -1,0 +1,9 @@
+// EXPECT-ABORT: <stdin>:8:8: slice or array access out of bounds
+// An index in the condition of an if is checked. It was not: the check was
+// a statement of its own, and only let, assignment, return, expression and
+// assert statements got one.
+export fn _main() void = {
+	let a: [4]i32 = [1, 2, 3, 4];
+	let i: size = 4;
+	if (a[i] > 0) { a[0] = 0; };
+};

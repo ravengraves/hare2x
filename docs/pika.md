@@ -5,9 +5,9 @@ Pika is a systems programming language derived from Hare, designed for **high-pe
 > Disclaimer, I build robots, so I made Pika to run Hare on embedded systems and supercomputers.
 
 ### Summary of Pika vs Hare:
-- Features retained: Nullable pointer safety, bounds checking, str handling, tagged unions, structs/unions/enums, fixed
+- Features retained: Nullable pointer safety, bounds checking, str handling, tagged unions, structs/enums, fixed
 arrays/slices
-- Types removed: rune, never, !T error types (except !void), tuples, function pointers
+- Types removed: rune, never, !T error types (except !void), tuples, function pointers, untagged unions
 - Control flow removed: Recursion, defer, labeled break/continue, for-each iterations, yield in if blocks, as type
 assertion, if/switch expressions
 - Memory features removed: alloc, free, append, insert, delete
@@ -58,6 +58,7 @@ Pika is not a general-purpose language. It deliberately sacrifices flexibility f
 | `char` | Ambiguous (C's char varies). Use `u8` explicitly. |
 | `!T` (error types) | Use tagged unions `(T \| ErrorType)` for explicit error handling. only !void is supported as a named error type. |
 | `(T, U)` (tuples) | Use named structs. Anonymous types hurt readability. |
+| `union { ... }` (untagged unions) | Reads memory as another type without a check. Use tagged unions `(T \| U)` with `match`, or a pointer cast for reinterpretation. |
 | `*fn(...) T` (function pointers) | Incompatible with Harvard architectures (GPUs, some MCUs). Use switch dispatch. |
 
 ### Control Flow Removed
@@ -155,11 +156,32 @@ fn good(p: nullable *i32) i32 = {
 
 ### Bounds Checking
 
-Sized array and slice accesses are bounds-checked at runtime:
+Sized array and slice accesses are bounds-checked at runtime, where the index
+is evaluated (once), whether in a statement or in the condition of an `if` or
+a `for`:
 
 ```pika
 let arr: [_]i32 = [1, 2, 3, 4];
-let x = arr[10];  // Runtime abort: slice or array access out of bounds
+let i: size = 10;
+let x = arr[i];   // Runtime abort: slice or array access out of bounds
+let y = arr[10];  // Compile error: a literal index is checked by pika2c
+```
+
+A pointer to an array (`*[N]T`) is indexed and sliced like the array, against
+the same length: `p[i]`, `p[1..3]`. It is not dereferenced as a whole (`*p`).
+Arrays are not passed by value: a parameter is a pointer (`*[N]T`) or a slice
+(`[]T`).
+
+Slicing is checked as well. `a[lo..hi]` requires `lo <= hi` and `hi <= len(a)`;
+an omitted bound is `0` or `len(a)`. The limit is the length, not the capacity:
+a slice of a slice cannot reach past the end of the slice it was taken from.
+A pointer to an unbounded array (`*[*]T`) has no length, so only `lo <= hi` is
+checked.
+
+```pika
+let hi: size = 9;
+let s = arr[1..hi];  // Runtime abort: slice or array access out of bounds
+let t = arr[1..9];   // Compile error: literal bounds are checked by pika2c
 ```
 
 ### No Recursion
@@ -193,12 +215,12 @@ void                  No value
 ### Composite Types
 
 ```
-[N]T                  Fixed-size array
-[_]T                  Inferred-size array (from initializer)
+[N]T                  Fixed-size array (N: an integer literal or a constant)
+[_]T                  Inferred-size array (from an array literal initializer)
 []T                   Slice (view, no growth)
+*[N]T                 Pointer to an array (indexed as the array: p[i])
 *[*]T                 Unbounded array pointer (C interop)
 struct { ... }        Structure
-union { ... }         Untagged union (memory reinterpretation)
 (T | U)               Tagged union (safe variant)
 enum { A, B = 1 }     Enumeration
 ```
@@ -380,7 +402,7 @@ Pika is implemented as a transpiler (`pika2c`) that converts Pika source to C11.
 - Fixed arrays with bounds checking
 - Slices with bounds checking
 - Unbounded array pointers without bounds checking
-- Structs, unions, tagged unions, enums
+- Structs, tagged unions, enums
 - Non-nullable and nullable pointers with safety checks
 - All control flow constructs
 - All operators

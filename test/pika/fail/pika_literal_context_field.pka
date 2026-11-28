@@ -1,0 +1,15 @@
+// EXPECT: 8:9: error: integer literal -1 does not fit in u16 (range 0 to 65535)
+// Assignment to a field, through a pointer
+
+type pair = struct { lo: i8, hi: u16 };
+
+fn set(p: *pair) void = {
+	p.lo = 1;
+	p.hi = -1;
+};
+
+export fn main() void = {
+	let v = pair { lo = 0, hi = 0 };
+	set(&v);
+	assert(v.hi == 65535u16);
+};

@@ -1,0 +1,19 @@
+-T glsl
+-S fragment
+// EXPECT: 9:13: error: static let is not supported in GLSL: a shader has no static storage (pass the state as a parameter, or use a uniform)
+// A static local keeps its value between calls. The GLSL backend emitted it
+// as an ordinary local (`float total = 0.0;`), so accumulate() returned its
+// argument on every call, and pika2c exited 0. Lines are counted from the
+// one after the directives.
+use gl;
+
+fn accumulate(x: f32) f32 = {
+	static let total: f32 = 0.0;
+	total += x;
+	return total;
+};
+
+export fn main() void = {
+	let a = accumulate(0.25);
+	let b = accumulate(0.25);
+};

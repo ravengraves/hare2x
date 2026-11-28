@@ -1,0 +1,9 @@
+// EXPECT-ABORT: <stdin>:7:13: slice or array access out of bounds
+// `a[..hi]` starts at 0 and hi is at most the length.
+export fn _main() void = {
+	let a: [4]i32 = [1, 2, 3, 4];
+	let hi: size = 4;
+	assert(len(a[..hi]) == 4);
+	let head = a[..hi + 1];
+	assert(len(head) == 5);
+};

@@ -1,0 +1,7 @@
+// EXPECT: 5:10: error: array length must be an integer literal or the name of a constant
+// The length was copied from the source as it stood, whatever the token was:
+// this gave `int32_t a[1.5]`.
+export fn main() void = {
+	let a: [1.5]i32 = [0...];
+	assert(len(a) == 1);
+};

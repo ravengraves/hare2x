@@ -1,0 +1,12 @@
+// EXPECT-ABORT: <stdin>:10:4: slice or array access out of bounds
+// An element store out of bounds reports the position of the index. It
+// reported line 0, column 0.
+export fn _main() void = {
+	let a: [4]i32 = [1, 2, 3, 4];
+	let s: []i32 = a[0..2];
+	let i: size = 1;
+	s[i] = 20;
+	i = 2;
+	s[i] = 30;
+	assert(a[1] == 20 && a[2] == 30);
+};

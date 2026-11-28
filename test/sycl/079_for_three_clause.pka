@@ -1,0 +1,84 @@
+
+// Three-clause for loop test: for (init; cond; after) with a typed or an
+// inferred declaration, an empty condition, an empty after clause,
+// expression clauses, nested loops and continue
+
+fn triangle(n: i32) i32 = {
+	let sum: i32 = 0i32;
+	for (let j: i32 = 1i32; j <= n; j += 1i32) {
+		sum += j;
+	};
+	return sum;
+};
+
+// Empty condition: the loop ends through break
+fn first_square_above(limit: i32) i32 = {
+	let found: i32 = 0i32;
+	for (let k: i32 = 1i32; ; k += 1i32) {
+		if (k * k > limit) {
+			found = k;
+			break;
+		};
+	};
+	return found;
+};
+
+// Empty after clause: the body advances the counter
+fn halvings(n: i32) i32 = {
+	let steps: i32 = 0i32;
+	for (let m: i32 = n; m > 1i32;) {
+		m /= 2i32;
+		steps += 1i32;
+	};
+	return steps;
+};
+
+fn bump(p: *i32) i32 = {
+	*p += 1i32;
+	return *p;
+};
+
+// Calls as init and after clauses instead of a declaration and an assignment
+fn call_clauses(n: i32) i32 = {
+	let c: i32 = 0i32;
+	let total: i32 = 0i32;
+	for (bump(&c); c < n; bump(&c)) {
+		total += c;
+	};
+	return total;
+};
+
+// Nested loops with continue: ordered pairs (a, b) with a != b below n
+fn distinct_pairs(n: size) i32 = {
+	let pairs: i32 = 0i32;
+	for (let a = 0z; a < n; a += 1z) {
+		for (let b = 0z; b < n; b += 1z) {
+			if (a == b) { continue; };
+			pairs += 1i32;
+		};
+	};
+	return pairs;
+};
+
+fn loop_eval(n: i32) i32 = {
+	return triangle(n) + first_square_above(n) * 100i32
+		+ halvings(n + 1i32) * 10000i32 + call_clauses(n) + distinct_pairs(3z);
+};
+
+#[kernel] fn for_three_clause(
+	idx: sycl::id1,
+	#[global] #[read] input: *[*]f32,
+	#[global] #[write] output: *[*]f32,
+	N: size
+) void = {
+	let i = idx[0];
+	if (i < N) {
+		// 6 * input[i]: N is at least 4 in the harness
+		let acc: f32 = 0.0f32;
+		for (let w = 0z; w < 4z && w < N; w += 1z) {
+			acc += input[i] * (w: f32);
+		};
+		let n: i32 = (i % 8z): i32;
+		output[i] = acc + (loop_eval(n): f32);
+	};
+};

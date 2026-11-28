@@ -1,0 +1,103 @@
+// pika_run_addr_of_element.pka - the address of an element, `&x[i]`, where
+// x is an array, a pointer to an array, a pointer to an unbounded array, a
+// field that holds one, or a slice.
+//
+// The JS backend took what a pointer refers to for the array. A pointer to
+// an unbounded array is usually made from the address of an element,
+// `(&a[0]): *[*]T`, and refers to that element: `&d.entries[i]` read
+// property i of the first entry and was a pointer to undefined. pika2c
+// itself looks up its dictionaries this way, so pika2c compiled to JS could
+// not compile a GLSL source. An element of a slice came out as a property
+// of the slice object.
+
+type entry = struct { key: i32, value: i32 };
+type table = struct { entries: *[*]entry, cap: size, fixed: [3]entry };
+
+let storage: [4]entry = [entry { key = 0, value = 0 }...];
+
+fn find(d: *table, key: i32) nullable *entry = {
+	for (let i = 0z; i < d.cap; i += 1) {
+		let e = &d.entries[i];
+		if (e.key == key) { return e; };
+	};
+	return null;
+};
+
+fn bump(p: *i32) void = {
+	*p += 1;
+};
+
+export fn main() void = {
+	let nums: [4]i32 = [10, 20, 30, 40];
+
+	// An element of an array
+	let pa = &nums[1];
+	assert(*pa == 20);
+	*pa = 21;
+	assert(nums[1] == 21);
+	bump(&nums[0]);
+	assert(nums[0] == 11);
+
+	// Through a pointer to the array
+	let parr: *[4]i32 = &nums;
+	let pb = &parr[2];
+	assert(*pb == 30);
+	*pb = 31;
+	assert(nums[2] == 31);
+
+	// Through a pointer to an unbounded array: from the start of the
+	// array, and from an element in the middle of it
+	let raw: *[*]i32 = (&nums[0]): *[*]i32;
+	let pc = &raw[3];
+	assert(*pc == 40);
+	*pc = 41;
+	assert(nums[3] == 41);
+	let mid: *[*]i32 = (&nums[1]): *[*]i32;
+	let pd = &mid[1];
+	assert(*pd == 31);
+	bump(&mid[2]);
+	assert(nums[3] == 42);
+	assert(pd == pb);
+	assert(&raw[2] == &mid[1]);
+	assert(&raw[1] != &mid[1]);
+
+	// Through a field, as a dictionary does
+	let t = table {
+		entries = (&storage[0]): *[*]entry,
+		cap = 4,
+		fixed = [entry { key = 7, value = 70 }...],
+	};
+	for (let i = 0z; i < 4; i += 1) {
+		let e = &t.entries[i];
+		e.key = (i: i32) + 1;
+		e.value = (i: i32) * 100;
+	};
+	assert(storage[0].key == 1 && storage[2].key == 3 && storage[2].value == 200);
+	match (find(&t, 4)) {
+	case let hit: *entry =>
+		assert(hit.value == 300);
+		hit.value = 301;
+	case null => abort("not found");
+	};
+	assert(storage[3].value == 301);
+	match (find(&t, 9)) {
+	case let miss: *entry => abort("found");
+	case null => void;
+	};
+
+	// An element of an array field through a pointer to the struct
+	let pt = &t;
+	let pf = &pt.fixed[1];
+	pf.value = 71;
+	assert(t.fixed[1].value == 71 && t.fixed[0].value == 70);
+
+	// An element of a slice
+	let s: []i32 = nums[1..4];
+	let ps = &s[1];
+	assert(*ps == 31);
+	*ps = 32;
+	assert(nums[2] == 32);
+	bump(&s[2]);
+	assert(nums[3] == 43);
+	assert(ps == pb);
+};

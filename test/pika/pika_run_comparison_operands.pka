@@ -1,0 +1,46 @@
+// pika_run_comparison_operands.pka - a comparison used as an operand of
+// another operator keeps its grouping
+
+fn same_outcome(a: i32, b: i32, c: i32, d: i32) bool = {
+	return (a == b) == (c == d);
+};
+
+fn flag_matches(flag: bool, a: i32, b: i32) bool = {
+	return flag == (a == b);
+};
+
+fn outcome_differs(a: i32, b: i32, c: i32, d: i32) bool = {
+	return (a == b) != (c < d);
+};
+
+fn exactly_one(a: i32, b: i32, c: i32, d: i32) bool = {
+	return (a == b) ^^ (c == d);
+};
+
+fn order_agrees(a: i32, b: i32, c: i32, d: i32) bool = {
+	return (a < b) == (c < d) && (a > b) == (c > d);
+};
+
+export fn main() void = {
+	// C groups a == b == c == d as ((a == b) == c) == d
+	assert(same_outcome(5, 5, 7, 7));
+	assert(same_outcome(5, 6, 7, 8));
+	assert(!same_outcome(5, 5, 7, 8));
+
+	// and flag == a == b as (flag == a) == b
+	assert(flag_matches(true, 3, 3));
+	assert(flag_matches(false, 3, 4));
+	assert(!flag_matches(true, 3, 4));
+
+	assert(outcome_differs(1, 1, 5, 2));
+	assert(!outcome_differs(1, 1, 2, 5));
+
+	assert(exactly_one(1, 2, 3, 3));
+	assert(exactly_one(3, 3, 1, 2));
+	assert(!exactly_one(3, 3, 2, 2));
+	assert(!exactly_one(1, 2, 3, 4));
+
+	assert(order_agrees(1, 2, 3, 4));
+	assert(order_agrees(2, 1, 4, 3));
+	assert(!order_agrees(1, 2, 4, 3));
+};

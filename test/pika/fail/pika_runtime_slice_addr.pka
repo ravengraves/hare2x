@@ -1,0 +1,13 @@
+// EXPECT-ABORT: <stdin>:11:13: slice or array access out of bounds
+// The address of an element of a slice is checked like a read of it. (It
+// was emitted as `((s) + (i))`, a struct plus an integer.)
+export fn _main() void = {
+	let a: [4]i32 = [1, 2, 3, 4];
+	let s: []i32 = a[0..2];
+	let i: size = 1;
+	let ok = &s[i];
+	assert(*ok == 2);
+	i = 2;
+	let p = &s[i];
+	assert(*p == 3);
+};

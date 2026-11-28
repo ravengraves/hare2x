@@ -1,0 +1,26 @@
+// pika_run_slice_open.pka - the four slicing forms of Hare: a[lo..hi],
+// a[lo..], a[..hi] and a[..]. `a[..]` was a parse error.
+
+fn total(s: []i32) i32 = {
+	let t = 0;
+	for (let i = 0z; i < len(s); i += 1) { t += s[i]; };
+	return t;
+};
+
+export fn main() void = {
+	let a: [5]i32 = [1, 2, 3, 4, 5];
+	let all = a[..];
+	assert(len(all) == 5 && total(all) == 15);
+	assert(total(a[1..4]) == 9);
+	assert(total(a[3..]) == 9);
+	assert(total(a[..2]) == 3);
+
+	// Of a slice, and of a slice of a slice
+	let tail = all[2..];
+	assert(len(tail[..]) == 3 && total(tail[..]) == 12);
+	assert(total(tail[..][1..]) == 9);
+
+	// Through a pointer to the array
+	let p = &a;
+	assert(total(p[..]) == 15 && total(p[..1]) == 1);
+};

@@ -184,7 +184,6 @@ fn c_prelude(em: *emitter) void = {
 	emit_s(em, "extern void rt_abort_fixed(hare_str*,uint64_t,uint64_t,uint64_t) __attribute__((noreturn));\n");
 	emit_s(em, "extern int rt_strcmp(hare_str a, hare_str b);\n");
 	emit_s(em, "extern void rt_memset(void* dst, int val, size_t n);\n");
-	emit_s(em, "#define HARE_BOUNDS_CHECK(i,len) ((void)((size_t)(i)>=(size_t)(len)?(rt_abort_fixed(&__hare_file,0,0,0),0):0))\n");
 	emit_s(em, "#define HARE_ARRAY_LEN(x) (sizeof(x)/sizeof((x)[0]))\n");
 	emit_s(em, "#endif // PIKA_PRELUDE_H\n");
 	e_nl(em);
@@ -204,7 +203,6 @@ fn c_rt_decls(em: *emitter) void = {
 	emit_s(em, "#define HARE_ASSERT(c,m) do { if (!(c)) rt_abort(&__hare_file,0,0,(m)); } while(0)\n");
 	emit_s(em, "#define HARE_ASSERT_FIXED(c,i) do { if (!(c)) rt_abort_fixed(&__hare_file,0,0,(i)); } while(0)\n");
 	emit_s(em, "#define HARE_ARRAY_LEN(x) (sizeof(x)/sizeof((x)[0]))\n");
-	emit_s(em, "#define HARE_BOUNDS_CHECK(i,len) ((void)((size_t)(i)>=(size_t)(len)?(rt_abort_fixed(&__hare_file,0,0,0),0):0))\n");
 	emit_s(em, "#endif // PIKA_RT_DECLS_H\n");
 	e_nl(em);
 };
@@ -493,29 +491,6 @@ fn c_rawstr(em: *emitter, r: bref, src: *[*]u8) size = {
 };
 
 // ============================================================================
-// Bounds Checking Emission
-// ============================================================================
-
-// Emit opening of bounds check statement
-fn c_bounds_check_open(em: *emitter) void = {
-	emit_s(em, "((void)((size_t)(");
-};
-
-// Emit middle of bounds check (between idx and bound)
-fn c_bounds_check_mid(em: *emitter) void = {
-	emit_s(em, ")>=(size_t)(");
-};
-
-// Emit closing of bounds check with abort call
-fn c_bounds_check_close(em: *emitter, line: i64, col: i64) void = {
-	emit_s(em, ")?(rt_abort_fixed(&__hare_file,");
-	e_i(em, line);
-	e_c(em, ',');
-	e_i(em, col);
-	emit_s(em, ",0),(void)0):(void)0))");
-};
-
-// ============================================================================
 // Pika -> GNU C11 mapping helpers
 // ============================================================================
 
@@ -702,45 +677,27 @@ fn g_type_arr(g: *codegen, n: *tnode) void = {
 	};
 };
 
-fn g_array_dims(g: *codegen, n: *tnode) void = {
-	let elem = t_first(n);
-	if (elem == null) { return; };
-	let size_node = unwrap(elem).next;
-	if (size_node != null) {
-		let sn: *tnode = unwrap(size_node);
-		if (sn.ref.length == 0 && sn.kind == N_INT) {
-			emit_s(&g.em, "[");
-			e_i(&g.em, sn.ival);
-			e_c(&g.em, ']');
-		} else {
-			ef1(&g.em, "[%]", bref_str(g, sn.ref));
-		};
+// The length of an array type: the value of a literal (the parser has made the
+// count of the initializer the length of a [_]T), or the name of a constant
+fn g_arr_len(g: *codegen, arr_ty: *tnode) void = {
+	let count = t_next_nn(t_first_nn(arr_ty));
+	if ((arr_ty.flags & F_INFERRED) != 0) {
+		err_bref(count.ref, g.t.src, g.t.src_len,
+			"array length _ needs a declaration with an array literal initializer");
 	};
+	if (count.kind == N_INT) { e_i(&g.em, count.ival); } else { e_bref(&g.em, count.ref); };
+};
+
+fn g_array_dims(g: *codegen, n: *tnode) void = {
+	e_c(&g.em, '[');
+	g_arr_len(g, n);
+	e_c(&g.em, ']');
 };
 
 fn g_array_decl(g: *codegen, arr_type: *tnode, var_name: bref) void = {
 	g_type_arr(g, arr_type);
 	ef1(&g.em, " %", bref_to_str(var_name, g.t.src));
 	g_array_dims(g, arr_type);
-};
-
-fn g_ptr_array_decl(g: *codegen, ptr_type: *tnode, var_name: bref) void = {
-	let pcount: i64 = 0;
-	let current: *tnode = ptr_type;
-	for (current.kind == N_T_PTR) {
-		pcount += 1;
-		let inner = t_first(current);
-		if (inner == null) { break; };
-		current = unwrap(inner);
-	};
-	g_type_arr(g, current);
-	e_sp(&g.em);
-	e_c(&g.em, '(');
-	let i: i64 = 0;
-	for (i < pcount) { e_c(&g.em, '*'); i += 1; };
-	e_bref(&g.em, var_name);
-	e_c(&g.em, ')');
-	g_array_dims(g, current);
 };
 
 fn e_prefixed_id(g: *codegen, ref: bref) void = {
@@ -831,31 +788,18 @@ fn g_abort(g: *codegen, n: *tnode) void = {
 
 fn g_len(g: *codegen, n: *tnode) void = {
 	let expr: *tnode = t_first_nn(n);
-
-	match (get_expr_type(g, expr)) {
-	case let ty: *tnode =>
-		let resolved = resolve_alias_type(g, ty);
-		if (resolved != null) {
-			let rty: *tnode = unwrap(resolved);
-			if (rty.kind == N_T_SLICE) {
-				e_c(&g.em, '(');
-				g_expr(g, expr);
-				emit_s(&g.em, ").len");
-				return;
-			};
-			if (type_is_str(rty, g.t.src)) {
-				e_c(&g.em, '(');
-				g_expr(g, expr);
-				emit_s(&g.em, ").len");
-				return;
-			};
-		};
-	case null => void;
+	let seq = g_seq_of(g, expr);
+	if (seq.kind == N_T_ARR) {
+		emit_s(&g.em, "((size_t)");
+		g_arr_len(g, unwrap(seq.ty));
+		e_c(&g.em, ')');
+	} else if (seq.kind == N_T_SLICE || is_str_expr(g, expr)) {
+		e_c(&g.em, '(');
+		g_seq_base(g, expr, seq);
+		emit_s(&g.em, ").len");
+	} else {
+		g_emit_expr_paren(g, "HARE_ARRAY_LEN(", expr);
 	};
-
-	emit_s(&g.em, "HARE_ARRAY_LEN(");
-	g_expr(g, expr);
-	e_c(&g.em, ')');
 };
 
 fn g_size(g: *codegen, n: *tnode) void = {
@@ -868,22 +812,24 @@ fn g_size(g: *codegen, n: *tnode) void = {
 	e_c(&g.em, ')');
 };
 
+// The digits of an integer literal. n.ref is the literal without its type
+// suffix: the parser cuts the suffix off and puts the literal in a cast to
+// the type it names (p_primary), so `164i64` arrives here as `164` inside
+// `((int64_t)...)`. The text of n.ref therefore says nothing about the type.
+// This function used to look for i64, u64 and z at its end anyway; the z and
+// the u could never be there, and "ends in 64" was true of the digits of
+// 164, 0x64 and 0o164, which all came out with an LL suffix.
 fn g_int(g: *codegen, n: *tnode) void = {
 	let src = g.t.src;
 	let r = n.ref;
 	if (r.length >= 2 && src[r.pos] == '0' && (src[r.pos + 1] == 'x' || src[r.pos + 1] == 'X')) {
-		e_hex(&g.em, n.ival: u64);
+		e_int_lit_hex(&g.em, n, src);
+	} else if (int_lit_is_wide(n, src)) {
+		// 2^63 or more: n.ival is negative (see int_lit_is_wide)
+		e_int_lit_wide(&g.em, n, src);
+		c_int_suffix(&g.em, C_SUFFIX_ULL);
 	} else {
-		e_i(&g.em, n.ival);
-	};
-	if (r.length >= 2 && src[r.pos + r.length - 1] == 'z') {
-		c_int_suffix(&g.em, C_SUFFIX_UL);
-	} else if (r.length >= 3 && src[r.pos + r.length - 2] == '6' && src[r.pos + r.length - 1] == '4') {
-		if (src[r.pos + r.length - 3] == 'u') {
-			c_int_suffix(&g.em, C_SUFFIX_ULL);
-		} else {
-			c_int_suffix(&g.em, C_SUFFIX_LL);
-		};
+		e_int_lit_dec(&g.em, n, src);
 	};
 };
 
@@ -900,6 +846,36 @@ fn is_str_expr(g: *codegen, n: *tnode) bool = {
 fn is_comparison_op(op: u16) bool = {
 	return op == TK_EQ_EQ || op == TK_NE || op == TK_LT || op == TK_GT ||
 	       op == TK_LE || op == TK_GE;
+};
+
+// g_bin emits a comparison without parentheses of its own (`a < b`), so that
+// `if (a == b)` and `return a < b;` stay free of redundant ones. Every other
+// expression g_expr emits is delimited: a primary, a call, or text inside
+// parentheses. An operator that takes a comparison as an operand therefore
+// has to parenthesize it, or it binds to the comparison's first operand:
+// `(x >= 0): u64` came out as `((uint64_t)x >= 0)`.
+fn g_is_bare_cmp(g: *codegen, n: *tnode) bool = {
+	if (n.kind != N_BIN) { return false; };
+	let op = n.ival: u16;
+	if (!is_comparison_op(op)) { return false; };
+	if (op == TK_EQ_EQ || op == TK_NE) {
+		// String comparisons are emitted as calls to rt_strcmp
+		let left = t_first_nn(n);
+		let right = t_next_nn(left);
+		if (is_str_expr(g, left) || is_str_expr(g, right)) { return false; };
+	};
+	return true;
+};
+
+// Operand of a binary operator. `&&` and `||` bind looser than every
+// comparison in C, as they do in Pika, so `a < b && c < d` needs nothing.
+// Under any other operator the C grammar regroups a bare comparison:
+// `(a == b) == (c == d)` came out as `a == b == c == d`.
+fn g_bin_operand(g: *codegen, parent_op: u16, n: *tnode) void = {
+	let wrap = parent_op != TK_AND && parent_op != TK_OR && g_is_bare_cmp(g, n);
+	if (wrap) { e_c(&g.em, '('); };
+	g_expr(g, n);
+	if (wrap) { e_c(&g.em, ')'); };
 };
 
 fn g_bin(g: *codegen, n: *tnode) void = {
@@ -924,9 +900,9 @@ fn g_bin(g: *codegen, n: *tnode) void = {
 	};
 	let needs_parens = !is_comparison_op(op);
 	if (needs_parens) { e_c(&g.em, '('); };
-	g_expr(g, left);
+	g_bin_operand(g, op, left);
 	c_binop(&g.em, pika_to_c_binop(op));
-	g_expr(g, right);
+	g_bin_operand(g, op, right);
 	if (needs_parens) { e_c(&g.em, ')'); };
 };
 
@@ -947,27 +923,13 @@ fn g_un(g: *codegen, n: *tnode) void = {
 		case null => void;
 		};
 	};
-	if (op == TK_AMP && inner.kind == N_IDX) {
-		let arr = t_first_nn(inner);
-		let idx = t_next_nn(arr);
-		match (get_array_size(g, arr)) {
-		case let sz: *tnode =>
-			let lc = pos_to_line_col(idx.ref.pos, g.t.src, g.t.src_len);
-			emit_s(&g.em, "(((void)((size_t)(");
-			g_expr(g, idx);
-			emit_s(&g.em, ")>=(size_t)(");
-			e_bref(&g.em, sz.ref);
-			emit_s(&g.em, ")?(rt_abort_fixed(&__hare_file,");
-			e_i(&g.em, lc.line: i64);
-			e_c(&g.em, ',');
-			e_i(&g.em, lc.col: i64);
-			emit_s(&g.em, ",0),(void)0):(void)0)), (");
-		case null => emit_s(&g.em, "((");
-		};
-		g_expr(g, arr);
-		emit_s(&g.em, ") + (");
-		g_expr(g, idx);
-		emit_s(&g.em, "))");
+	if (un_array_decays(g, n)) {
+		g_expr(g, inner);
+		return;
+	};
+	if (op == TK_MINUS && int_lit_is_i64_min_magnitude(inner, g.t.src)) {
+		// The smallest i64; its magnitude is not an i64 constant
+		emit_s(&g.em, "(-9223372036854775807LL - 1)");
 		return;
 	};
 	e_c(&g.em, '(');

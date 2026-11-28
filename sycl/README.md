@@ -239,8 +239,9 @@ int main(void) {
 - Use `psycl_runtime_init()` / `psycl_runtime_fini()` for resource management
 - Reuse the default queue across multiple kernel launches (eliminates overhead)
 - Use `psycl_buffer_*` APIs for portable memory management across backends
-- If you use `assert`/`abort` in kernels, check the error buffer (`error[0]` = code).
-  `error[1]` packs 16-bit line/col: `line << 16 | col` (max 65535 each).
+- If you use `assert`/`abort` or slices in kernels or in the functions they call,
+  check the error buffer (`error[0]` = code: 1 for a failed assert or slice check,
+  2 for abort). `error[1]` packs 16-bit line/col: `line << 16 | col` (max 65535 each).
 - Avoid implicit numeric conversions in SYCL kernels; use explicit suffixes
   like `0z`, `1u32`, `1.0f32`, or casts.
 
@@ -366,6 +367,7 @@ Pika generates pure SYCL code that compiles for all backends via Intel DPC++:
 - 2D/3D not extensively tested (works, needs validation)
 
 ### Not Supported
+- `static let` (device code cannot have a mutable static variable; the transpiler rejects it)
 - Function pointers in kernels
 - Virtual functions
 - Exception handling in kernels

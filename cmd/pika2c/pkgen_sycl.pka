@@ -48,6 +48,10 @@ let sycl_kernel_count: size = 0;
 // Current kernel context (when emitting operator() body)
 let sycl_current_kernel: nullable *sycl_kernel_info = null;
 
+// Statement or declaration being generated: where sycl_err reports an error
+// about a node that has no token of its own.
+let sycl_cur_ref: bref = bref { pos = 0, length = 0 };
+
 // Error reference tracking (for device error propagation)
 // (defined in gen_sycl.pka)
 
@@ -79,25 +83,33 @@ fn sycl_fn_find(name: bref, src: *[*]u8) nullable *sycl_fn_info = {
 	return null;
 };
 
+// The function-body scans below push every child of a node, so the stack must hold the widest statement list.
+// Generated straight-line kernels have more than 10,000 statements in one function; 512 entries aborted on them.
+def SYCL_SCAN_STACK_SIZE: size = 1048576;
+let sycl_scan_stack: [1048576]uintptr = [0...];
+
 fn sycl_fn_body_may_fail(fn_node: *tnode) bool = {
 	let body_opt = sycl_find_fn_body(fn_node);
 	if (body_opt == null) { return false; };
 
-	let stack: [512]uintptr = [0...];
 	let top: size = 0;
-	stack[top] = unwrap(body_opt): uintptr;
+	sycl_scan_stack[top] = unwrap(body_opt): uintptr;
 	top += 1;
 
 	for (top > 0) {
 		top -= 1;
-		let node: *tnode = stack[top]: *tnode;
-		if (node.kind == N_ASSERT || node.kind == N_ABORT) {
+		let node: *tnode = sycl_scan_stack[top]: *tnode;
+		// assert and abort report a failure, and so does every slicing
+		// expression (psycl_slice_make_ptr, psycl_slice_make_acc). An index
+		// reports one only if what it indexes is a slice, which the tree
+		// alone does not say: sycl_emit_device_functions finds those.
+		if (node.kind == N_ASSERT || node.kind == N_ABORT || node.kind == N_SLICE) {
 			return true;
 		};
 		let child = t_first(node);
 		for (child != null) {
-			if (top >= 512) { abort("function too complex (may_fail scan overflow)"); };
-			stack[top] = unwrap(child): uintptr;
+			if (top >= SYCL_SCAN_STACK_SIZE) { abort("function too complex (may_fail scan overflow)"); };
+			sycl_scan_stack[top] = unwrap(child): uintptr;
 			top += 1;
 			child = unwrap(child).next;
 		};
@@ -110,14 +122,13 @@ fn sycl_fn_calls_error(g: *codegen, fn_node: *tnode) bool = {
 	let body_opt = sycl_find_fn_body(fn_node);
 	if (body_opt == null) { return false; };
 
-	let stack: [512]uintptr = [0...];
 	let top: size = 0;
-	stack[top] = unwrap(body_opt): uintptr;
+	sycl_scan_stack[top] = unwrap(body_opt): uintptr;
 	top += 1;
 
 	for (top > 0) {
 		top -= 1;
-		let node: *tnode = stack[top]: *tnode;
+		let node: *tnode = sycl_scan_stack[top]: *tnode;
 		if (node.kind == N_CALL) {
 			let func = t_first_nn(node);
 			if (func.kind == N_ID) {
@@ -130,8 +141,8 @@ fn sycl_fn_calls_error(g: *codegen, fn_node: *tnode) bool = {
 		};
 		let child = t_first(node);
 		for (child != null) {
-			if (top >= 512) { abort("function too complex (call scan overflow)"); };
-			stack[top] = unwrap(child): uintptr;
+			if (top >= SYCL_SCAN_STACK_SIZE) { abort("function too complex (call scan overflow)"); };
+			sycl_scan_stack[top] = unwrap(child): uintptr;
 			top += 1;
 			child = unwrap(child).next;
 		};
@@ -161,7 +172,11 @@ fn sycl_collect_device_functions(g: *codegen, unit: *tnode) void = {
 		sycl_fn_list[i].needs_error = sycl_fn_list[i].may_fail;
 	};
 
-	// Propagate through call graph
+	sycl_propagate_needs_error(g);
+};
+
+// A function that calls one that takes the error accessor takes it too
+fn sycl_propagate_needs_error(g: *codegen) void = {
 	let changed = true;
 	for (changed) {
 		changed = false;
@@ -181,11 +196,21 @@ fn sycl_collect_device_functions(g: *codegen, unit: *tnode) void = {
 // Utility Functions
 // ============================================================================
 
+// Nodes the parser builds without a token (an index, an assignment, a bool
+// literal, a wrapper type) have an empty ref, which err_bref would report as
+// line 1, column 1. Use the statement or declaration being generated.
 fn sycl_err(g: *codegen, r: bref, msg: str) void = {
-	err_bref(r, g.t.src, g.t.src_len, msg);
+	let at = r;
+	if (bref_is_empty(at)) { at = sycl_cur_ref; };
+	err_bref(at, g.t.src, g.t.src_len, msg);
 };
 
+// True while the device functions are emitted a second time (see
+// sycl_emit_device_functions): the first time has printed the warnings.
+let sycl_warn_muted: bool = false;
+
 fn sycl_warn(g: *codegen, r: bref, msg: str) void = {
+	if (sycl_warn_muted) { return; };
 	warn_bref(r, g.t.src, g.t.src_len, msg);
 };
 
@@ -449,8 +474,8 @@ fn sycl_emit_type(g: *codegen, ty: *tnode) void = {
 		};
 		if (t.kind == N_T_PTR) {
 			let inner_opt = t_first(t);
-			if (inner_opt != null && unwrap(inner_opt).kind == N_T_UARR) {
-				// Treat *[*]T as a single pointer to element type
+			if (inner_opt != null && (unwrap(inner_opt).kind == N_T_UARR || unwrap(inner_opt).kind == N_T_ARR)) {
+				// *[*]T and *[N]T are a pointer to the element type
 				suffix_kind[suffix_count] = 1;
 				suffix_size[suffix_count] = 0;
 				suffix_count += 1;
@@ -613,41 +638,35 @@ fn sycl_emit_type(g: *codegen, ty: *tnode) void = {
 	};
 };
 
-fn sycl_emit_asgn_op(g: *codegen, tk: u16) void = {
+// Every assignment operator of the language (tok_is_assign); C++ spells
+// them the same way. ref locates the assignment for the error.
+fn sycl_emit_asgn_op(g: *codegen, tk: u16, ref: bref) void = {
 	if (tk == TK_EQ) { emit_s(&g.em, " = "); return; };
 	if (tk == TK_PLUS_EQ) { emit_s(&g.em, " += "); return; };
 	if (tk == TK_MINUS_EQ) { emit_s(&g.em, " -= "); return; };
 	if (tk == TK_STAR_EQ) { emit_s(&g.em, " *= "); return; };
 	if (tk == TK_SLASH_EQ) { emit_s(&g.em, " /= "); return; };
 	if (tk == TK_PERCENT_EQ) { emit_s(&g.em, " %= "); return; };
-	sycl_err(g, bref_empty(), "unsupported assignment operator in SYCL");
+	if (tk == TK_AMP_EQ) { emit_s(&g.em, " &= "); return; };
+	if (tk == TK_PIPE_EQ) { emit_s(&g.em, " |= "); return; };
+	if (tk == TK_CARET_EQ) { emit_s(&g.em, " ^= "); return; };
+	if (tk == TK_SHL_EQ) { emit_s(&g.em, " <<= "); return; };
+	if (tk == TK_SHR_EQ) { emit_s(&g.em, " >>= "); return; };
+	sycl_err(g, ref, "unsupported assignment operator in SYCL");
 };
 
 // Emit variable declaration with proper array handling
 // For arrays: "float arr[4]" not "float[4] arr"
 fn sycl_emit_var_decl(g: *codegen, ty: *tnode, name: bref) void = {
 	if (ty.kind == N_T_ARR) {
-		// Emit: element_type name[size] or element_type name[] if inferred
+		// Emit: element_type name[length], the value of a literal or the name of a constant
 		let elem_ty = t_first_nn(ty);
+		let sn = t_next_nn(elem_ty);
 		sycl_emit_type(g, elem_ty);
 		e_sp(&g.em);
 		e_bref(&g.em, name);
 		e_c(&g.em, '[');
-		// Only emit size if not inferred from initializer
-		if ((ty.flags & F_INFERRED) == 0) {
-			// Array size is the second child (elem.next)
-			let size_node_opt = elem_ty.next;
-			if (size_node_opt != null) {
-				let sn = unwrap(size_node_opt);
-				// Check if it's a literal integer
-				if (sn.ref.length == 0 && sn.kind == N_INT) {
-					e_i(&g.em, sn.ival);
-				} else {
-					// Named constant
-					e_bref(&g.em, sn.ref);
-				};
-			};
-		};
+		if (sn.kind == N_INT) { e_i(&g.em, sn.ival); } else { e_bref(&g.em, sn.ref); };
 		e_c(&g.em, ']');
 	} else {
 		// Normal type: type name
@@ -691,6 +710,7 @@ fn sycl_find_param(fn_node: *tnode, param_name: bref, src: *[*]u8) nullable *tno
 };
 
 fn sycl_register_kernel(g: *codegen, fn_node: *tnode) void = {
+	sycl_cur_ref = fn_node.ref;
 	if (sycl_kernel_count >= 64) {
 		sycl_err(g, fn_node.ref, "too many kernels (max 64 per file)");
 	};
@@ -840,6 +860,7 @@ fn sycl_collect_kernels(g: *codegen, unit: *tnode) void = {
 
 fn sycl_emit_device_function(g: *codegen, fn_node: *tnode) void = {
 	if ((fn_node.flags & F_EXTERN) != 0) { return; };
+	sycl_cur_ref = fn_node.ref;
 	let info_opt = sycl_fn_find(fn_node.ref, g.t.src);
 	let needs_error = false;
 	match (info_opt) {
@@ -935,17 +956,66 @@ fn sycl_emit_device_function(g: *codegen, fn_node: *tnode) void = {
 	e_nl(&g.em);
 };
 
+// Emit non-kernel functions as inline device functions.
+//
+// A function that can report a failure takes the error accessor as its last
+// parameter, and so does every function that calls it.
+// sycl_collect_device_functions has marked the functions that assert, abort
+// or slice. Reading and storing an element of a slice is checked as well
+// (psycl_slice_at, psycl_slice_ptr), but only the type of what is indexed
+// tells that from an index of an array, and the types of locals are known
+// while the function is emitted. Such a function was emitted without the
+// parameter and with an empty argument where the accessor belongs:
+// `psycl_slice_at(bytes, i, /*no_error*/, 12, 15)`.
+//
+// So the emitter says what it needs: sycl_emit_error_ref records a request
+// made by a function that has no accessor. That function is marked, its
+// callers with it, and the device functions are emitted again from the
+// start. A source without such a function is emitted once, as before.
 fn sycl_emit_device_functions(g: *codegen, unit: *tnode) void = {
-	let decl_opt = t_first(unit);
-	for (decl_opt != null) {
-		let decl = unwrap(decl_opt);
-		// Emit non-kernel functions as inline device functions
-		if (decl.kind == N_FN && !sycl_is_kernel_fn(decl, g.t.src)) {
-			sycl_emit_device_function(g, decl);
-			e_nl(&g.em);
+	let start_len = g.em.buf.length;
+	let start_indent = g.em.indent;
+	let start_at_line_start = g.em.at_line_start;
+	let start_match_tmp = g.match_tmp;
+	sycl_in_device_fn = true;
+	for (let pass = 0z; true; pass += 1) {
+		let marked = false;
+		let decl_opt = t_first(unit);
+		for (decl_opt != null) {
+			let decl = unwrap(decl_opt);
+			if (decl.kind == N_FN && !sycl_is_kernel_fn(decl, g.t.src)) {
+				sycl_error_ref_missed = false;
+				sycl_emit_device_function(g, decl);
+				e_nl(&g.em);
+				if (sycl_error_ref_missed) {
+					match (sycl_fn_find(decl.ref, g.t.src)) {
+					case let info: *sycl_fn_info =>
+						(*info).may_fail = true;
+						(*info).needs_error = true;
+						marked = true;
+					case null =>
+						sycl_err(g, decl.ref, "internal error: device function is not registered");
+					};
+				};
+			};
+			decl_opt = decl.next;
 		};
-		decl_opt = decl.next;
+		if (!marked) { break; };
+		// Every pass that comes back here has given the accessor to a
+		// function that did not have it
+		if (pass > sycl_fn_count) {
+			abort("internal error: error accessor propagation does not settle");
+		};
+		sycl_propagate_needs_error(g);
+		g.em.buf.length = start_len;
+		g.em.indent = start_indent;
+		g.em.at_line_start = start_at_line_start;
+		g.match_tmp = start_match_tmp;
+		sycl_warn_muted = true;
 	};
+	sycl_warn_muted = false;
+	sycl_in_device_fn = false;
+	sycl_error_ref_missed = false;
 };
 
 // ============================================================================
@@ -1138,7 +1208,7 @@ fn sycl_type_eq_relaxed(g: *codegen, a: *tnode, b: *tnode) bool = {
 	let ta = sycl_resolve_type(g, a);
 	let tb = sycl_resolve_type(g, b);
 	if (ta.kind != N_T_ARR || tb.kind != N_T_ARR) { return false; };
-	if ((ta.flags & ~F_INFERRED) != (tb.flags & ~F_INFERRED)) { return false; };
+	if (ta.flags != tb.flags) { return false; };
 	let a_elem = t_first(ta);
 	let b_elem = t_first(tb);
 	if (a_elem == null || b_elem == null) { return false; };
@@ -1150,15 +1220,6 @@ fn sycl_type_eq_relaxed(g: *codegen, a: *tnode, b: *tnode) bool = {
 	let sb: *tnode = unwrap(b_size);
 	if (sa.kind == N_INT && sb.kind == N_INT) {
 		return sa.ival == sb.ival;
-	};
-	if (sa.kind == N_INT && sb.kind == TK_INT) {
-		return sa.ival == parse_int_base(sb.ref, g.t.src).val;
-	};
-	if (sa.kind == TK_INT && sb.kind == N_INT) {
-		return parse_int_base(sa.ref, g.t.src).val == sb.ival;
-	};
-	if (sa.kind == TK_INT && sb.kind == TK_INT) {
-		return parse_int_base(sa.ref, g.t.src).val == parse_int_base(sb.ref, g.t.src).val;
 	};
 	if (sa.ref.length != 0 && sb.ref.length != 0) {
 		return bref_eq(sa.ref, sb.ref, g.t.src);
@@ -1290,6 +1351,90 @@ fn sycl_emit_strings_call(g: *codegen, func: *tnode) bool = {
 	return true;
 };
 
+// Struct literal: Type { field = value, ... } or Type { ... } (zero fill).
+// C++ aggregate initialization is positional, so the values are emitted in the
+// struct's declaration order whatever order the literal lists them in. A field
+// the literal leaves out is value-initialized ({}), which is the zero the C
+// backend's designated initializer gives it.
+fn sycl_emit_struct_lit(g: *codegen, n: *tnode) void = {
+	let type_ptr = dict_get_bref(&g.types, n.ref);
+	if (type_ptr == 0) {
+		sycl_err(g, n.ref, "unknown struct type in literal");
+	};
+	let struct_ty = sycl_resolve_type(g, type_ptr: uintptr: *tnode);
+	if (struct_ty.kind != N_T_STRUCT) {
+		sycl_err(g, n.ref, "struct literal requires struct type");
+	};
+	check_struct_lit_nonnullable_ptr_fields(g, n);
+
+	// Positional emission would silently drop a misspelled field, so every
+	// name in the literal must be a field of the type (struct_lit_find_field
+	// matches children by name; here it searches the type's field list).
+	let lit_field_opt = t_first(n);
+	for (lit_field_opt != null) {
+		let lit_field: *tnode = unwrap(lit_field_opt);
+		if (struct_lit_find_field(struct_ty, lit_field.ref, g.t.src) == null) {
+			sycl_err(g, lit_field.ref, "unknown field in struct literal");
+		};
+		lit_field_opt = lit_field.next;
+	};
+
+	sycl_emit_type(g, t_new_ref(g.t, N_T_ALIAS, n.ref));
+	e_c(&g.em, '{');
+	if ((n.flags & F_VARIADIC) == 0) {
+		let el = el_start(&g.em);
+		let field_opt = t_first(struct_ty);
+		for (field_opt != null) {
+			let field: *tnode = unwrap(field_opt);
+			el_sep(&el);
+			match (struct_lit_find_field(n, field.ref, g.t.src)) {
+			case let lit_value: *tnode =>
+				let val = t_first_nn(lit_value);
+				let field_ty_opt = t_first(field);
+				let scalar = false;
+				match (field_ty_opt) {
+				case let field_ty: *tnode =>
+					sycl_check_expr_match(g, field_ty_opt, val);
+					scalar = sycl_resolve_type(g, field_ty).kind == N_T_PRIM;
+				case null => void;
+				};
+				// Braces reject narrowing, and C++ promotes u8/u16/i8/i16
+				// arithmetic to int: convert scalars explicitly, as an
+				// assignment to the field would.
+				if (scalar && val.kind != N_CAST) {
+					e_c(&g.em, '(');
+					sycl_emit_type(g, unwrap(field_ty_opt));
+					emit_s(&g.em, ")(");
+					sycl_expr_expected(g, val, field_ty_opt);
+					e_c(&g.em, ')');
+				} else {
+					sycl_expr_expected(g, val, field_ty_opt);
+				};
+			case null =>
+				emit_s(&g.em, "{}");
+			};
+			field_opt = field.next;
+		};
+	};
+	e_c(&g.em, '}');
+};
+
+// Source position for an error about a node that has no token of its own
+fn sycl_node_ref(n: *tnode) bref = {
+	return node_ref_down(n);
+};
+
+// Base of a postfix operator ([], ., ->). A cast is emitted as `(T)(x)` and
+// a unary operator as `-(x)`; C++ applies a postfix operator before either,
+// so `(p: *[*]f32)[i]` came out as `(float*)(p)[i]`, which indexes p and
+// casts the element. Everything else sycl_expr emits is already delimited.
+fn sycl_postfix_base(g: *codegen, n: *tnode) void = {
+	let wrap = n.kind == N_CAST || n.kind == N_UN;
+	if (wrap) { e_c(&g.em, '('); };
+	sycl_expr(g, n);
+	if (wrap) { e_c(&g.em, ')'); };
+};
+
 // ============================================================================
 // Expression Generation
 // ============================================================================
@@ -1299,7 +1444,13 @@ fn sycl_expr_impl(g: *codegen, n: *tnode) void = {
 
 	// Literals
 	if (k == N_INT || k == TK_INT) {
-		e_i(&g.em, n.ival);
+		if (int_lit_is_wide(n, g.t.src)) {
+			// 2^63 or more: n.ival is negative (see int_lit_is_wide)
+			e_int_lit_wide(&g.em, n, g.t.src);
+			emit_s(&g.em, "ULL");
+			return;
+		};
+		e_int_lit_dec(&g.em, n, g.t.src);
 		return;
 	};
 	if (k == N_CHAR) {
@@ -1358,6 +1509,12 @@ fn sycl_expr_impl(g: *codegen, n: *tnode) void = {
 			elem_opt = elem.next;
 		};
 		e_c(&g.em, '}');
+		return;
+	};
+
+	// Struct literals
+	if (k == N_STRUCT_LIT) {
+		sycl_emit_struct_lit(g, n);
 		return;
 	};
 
@@ -1430,6 +1587,18 @@ fn sycl_expr_impl(g: *codegen, n: *tnode) void = {
 			};
 			return;
 		};
+		if (bin_op == TK_LXOR) {
+			// C++ has no logical xor; `^^` written out as it is does not
+			// compile. Two bools differ when exactly one of them is true,
+			// and != evaluates both operands, as ^^ does. The conversions
+			// keep it a logical operation whatever the operands are.
+			emit_s(&g.em, "(bool(");
+			sycl_expr(g, left);
+			emit_s(&g.em, ") != bool(");
+			sycl_expr(g, right);
+			emit_s(&g.em, "))");
+			return;
+		};
 		e_c(&g.em, '(');
 		sycl_expr(g, left);
 		e_sp(&g.em);
@@ -1456,6 +1625,15 @@ fn sycl_expr_impl(g: *codegen, n: *tnode) void = {
 				};
 			case null => void;
 			};
+		};
+		if (op == TK_MINUS && int_lit_is_i64_min_magnitude(unary_inner, g.t.src)) {
+			// The smallest i64; its magnitude is not an i64 constant
+			emit_s(&g.em, "(-9223372036854775807LL - 1)");
+			return;
+		};
+		if (un_array_decays(g, n)) {
+			sycl_expr(g, unary_inner);
+			return;
 		};
 		e_node(&g.em, n);  // Emit operator
 		e_c(&g.em, '(');
@@ -1563,7 +1741,7 @@ fn sycl_expr_impl(g: *codegen, n: *tnode) void = {
 		};
 		if (needs_error) {
 			el_sep(&args_el);
-			sycl_emit_error_ref(g);
+			sycl_emit_error_ref(g, func.ref.pos);
 		};
 		e_c(&g.em, ')');
 		return;
@@ -1615,7 +1793,7 @@ fn sycl_expr_impl(g: *codegen, n: *tnode) void = {
 			};
 		case null => void;
 		};
-		sycl_expr(g, arr);
+		sycl_postfix_base(g, arr);
 		e_c(&g.em, '[');
 		sycl_expr(g, idx);
 		e_c(&g.em, ']');
@@ -1675,11 +1853,14 @@ fn sycl_expr_impl(g: *codegen, n: *tnode) void = {
 			};
 			if (depth > 0) {
 				if (depth > 1) {
+					// The dereferences are unary operators like the base
 					e_c(&g.em, '(');
 					for (let i: i64 = 1; i < depth; i += 1) { e_c(&g.em, '*'); };
+					sycl_expr(g, base);
+					e_c(&g.em, ')');
+				} else {
+					sycl_postfix_base(g, base);
 				};
-				sycl_expr(g, base);
-				if (depth > 1) { e_c(&g.em, ')'); };
 				ef1_b(&g.em, "->%", n.ref);
 				return;
 			};
@@ -1687,7 +1868,7 @@ fn sycl_expr_impl(g: *codegen, n: *tnode) void = {
 		};
 
 		// Regular field access
-		sycl_expr(g, base);
+		sycl_postfix_base(g, base);
 		e_c(&g.em, '.');
 		e_bref(&g.em, n.ref);
 		return;
@@ -1774,110 +1955,161 @@ fn sycl_expr_impl(g: *codegen, n: *tnode) void = {
 		return;
 	};
 
-	// Unsupported
-	emit_s(&g.em, "/* unsupported expr */");
+	// Unsupported: fail the transpile. Emitting a placeholder comment here
+	// produced C++ that could still compile (for example `return ;`).
+	sycl_err(g, sycl_node_ref(n), "unsupported expression in SYCL");
+};
+
+// Variable declaration. A for-loop init clause is the same declaration
+// without the statement terminator.
+fn sycl_let(g: *codegen, n: *tnode, with_semicolon: bool) void = {
+	// `static let` keeps its value from one call to the next. It was
+	// emitted as an ordinary local, which starts from its initializer in
+	// every call, and SYCL has nothing to emit instead: device code may not
+	// have a mutable variable of static storage duration.
+	if ((n.flags & F_STATIC) != 0) {
+		sycl_err(g, n.ref,
+			"static let is not supported in SYCL: device code cannot have a mutable static variable (keep the state in a buffer, or pass it through a pointer parameter)");
+	};
+	let child = t_first(n);
+	let ty: nullable *tnode = null;
+	let init: nullable *tnode = null;
+	match (child) {
+	case let c: *tnode =>
+		if (is_type_kind(c.kind)) {
+			ty = c;
+			init = c.next;
+		} else {
+			init = c;
+		};
+	case null => void;
+	};
+
+	// Register variable for type checking
+	if (ty != null) {
+		vars_register(g, n.ref, unwrap(ty): uintptr: u64);
+	} else if (init != null) {
+		let inferred = get_expr_type(g, unwrap(init));
+		if (inferred != null) {
+			vars_register(g, n.ref, unwrap(inferred): uintptr: u64);
+		} else {
+			vars_register(g, n.ref, 0);
+		};
+	} else {
+		vars_register(g, n.ref, 0);
+	};
+
+	if (ty == null && init != null && expr_is_void_literal(unwrap(init), g.t.src)) {
+		sycl_err(g, n.ref, "cannot declare variable of type void");
+	};
+
+	if (ty != null) {
+		sycl_emit_var_decl(g, unwrap(ty), n.ref);
+	} else {
+		ef1_b(&g.em, "auto %", n.ref);
+	};
+	if (init != null) {
+		if (ty != null) {
+			let check_ty: *tnode = unwrap(ty);
+			let init_nn: *tnode = unwrap(init);
+			if (check_ty.kind == N_T_PTR && (check_ty.flags & F_NULLABLE) == 0) {
+				if (init_nn.kind == N_NULL) {
+					sycl_err(g, init_nn.ref, "cannot assign null to non-nullable pointer");
+				};
+				let init_ty = get_expr_type(g, init_nn);
+				match (init_ty) {
+				case let it: *tnode =>
+					if (it.kind == N_T_PTR && (it.flags & F_NULLABLE) != 0) {
+						sycl_err(g, init_nn.ref, "cannot assign nullable pointer to non-nullable");
+					};
+				case null => void;
+				};
+			};
+			if (!(check_ty.kind == N_T_ARR && init_nn.kind == N_ARR_LIT)) {
+				sycl_check_expr_match(g, ty, init_nn);
+			};
+		};
+		emit_s(&g.em, " = ");
+		sycl_expr_expected(g, unwrap(init), ty);
+	};
+	if (with_semicolon) { e_stmt_end(&g.em); };
+};
+
+// True when target is an element of a slice (bounds-checked access).
+fn sycl_is_slice_index(g: *codegen, target: *tnode) bool = {
+	if (target.kind != N_IDX) { return false; };
+	let is_slice = false;
+	match (get_expr_type(g, t_first_nn(target))) {
+	case let arr_ty: *tnode =>
+		is_slice = sycl_type_is_slice(g, arr_ty) || sycl_type_is_ptr_to_slice(g, arr_ty);
+	case null => void;
+	};
+	return is_slice;
+};
+
+// Assignment, as a statement or as a for-loop clause.
+fn sycl_asgn(g: *codegen, n: *tnode, with_semicolon: bool) void = {
+	let target = t_first_nn(n);
+	let val = t_next_nn(target);
+	let expected = sycl_expected_from_target(g, target);
+	if (expected != null) {
+		let typ = unwrap(expected);
+		if (typ.kind == N_T_PTR && (typ.flags & F_NULLABLE) == 0) {
+			if (val.kind == N_NULL) {
+				sycl_err(g, val.ref, "cannot assign null to non-nullable pointer");
+			};
+			let val_ty = get_expr_type(g, val);
+			match (val_ty) {
+			case let vt: *tnode =>
+				if (vt.kind == N_T_PTR && (vt.flags & F_NULLABLE) != 0) {
+					sycl_err(g, val.ref, "cannot assign nullable pointer to non-nullable");
+				};
+			case null => void;
+			};
+		};
+		sycl_check_expr_match(g, expected, val);
+	};
+	if (!with_semicolon) {
+		// A bounds-checked slice store is a block of statements.
+		if (sycl_is_slice_index(g, target)) {
+			sycl_err(g, sycl_node_ref(target), "slice element assignment is not supported in a for clause");
+		};
+	} else if (sycl_emit_slice_assign(g, target, val, expected, n.ival: u16)) {
+		return;
+	};
+
+	sycl_expr(g, target);
+	sycl_emit_asgn_op(g, n.ival: u16, sycl_node_ref(target));
+	sycl_expr_expected(g, val, expected);
+	if (with_semicolon) { e_stmt_end(&g.em); };
+};
+
+// One clause of for (init; cond; after): a declaration, an assignment
+// or an expression.
+fn sycl_for_clause(g: *codegen, n: *tnode) void = {
+	if (n.kind == N_LET) {
+		sycl_let(g, n, false);
+	} else if (n.kind == N_ASGN) {
+		sycl_asgn(g, n, false);
+	} else {
+		sycl_expr(g, n);
+	};
 };
 
 fn sycl_stmt(g: *codegen, n: *tnode) void = {
 	let k = n.kind;
+	let stmt_ref = sycl_node_ref(n);
+	if (!bref_is_empty(stmt_ref)) { sycl_cur_ref = stmt_ref; };
 
 	// Let/variable declaration
 	if (k == N_LET) {
-		let child = t_first(n);
-		let ty: nullable *tnode = null;
-		let init: nullable *tnode = null;
-		match (child) {
-		case let c: *tnode =>
-			if (is_type_kind(c.kind)) {
-				ty = c;
-				init = c.next;
-			} else {
-				init = c;
-			};
-		case null => void;
-		};
-
-		// Register variable for type checking
-		if (ty != null) {
-			vars_register(g, n.ref, unwrap(ty): uintptr: u64);
-		} else if (init != null) {
-			let inferred = get_expr_type(g, unwrap(init));
-			if (inferred != null) {
-				vars_register(g, n.ref, unwrap(inferred): uintptr: u64);
-			} else {
-				vars_register(g, n.ref, 0);
-			};
-		} else {
-			vars_register(g, n.ref, 0);
-		};
-
-		if (ty == null && init != null && expr_is_void_literal(unwrap(init), g.t.src)) {
-			sycl_err(g, n.ref, "cannot declare variable of type void");
-		};
-
-		if (ty != null) {
-			sycl_emit_var_decl(g, unwrap(ty), n.ref);
-		} else {
-			ef1_b(&g.em, "auto %", n.ref);
-		};
-		if (init != null) {
-			if (ty != null) {
-				let check_ty: *tnode = unwrap(ty);
-				let init_nn: *tnode = unwrap(init);
-				if (check_ty.kind == N_T_PTR && (check_ty.flags & F_NULLABLE) == 0) {
-					if (init_nn.kind == N_NULL) {
-						sycl_err(g, init_nn.ref, "cannot assign null to non-nullable pointer");
-					};
-					let init_ty = get_expr_type(g, init_nn);
-					match (init_ty) {
-					case let it: *tnode =>
-						if (it.kind == N_T_PTR && (it.flags & F_NULLABLE) != 0) {
-							sycl_err(g, init_nn.ref, "cannot assign nullable pointer to non-nullable");
-						};
-					case null => void;
-					};
-				};
-				if (!(check_ty.kind == N_T_ARR && init_nn.kind == N_ARR_LIT)) {
-					sycl_check_expr_match(g, ty, init_nn);
-				};
-			};
-			emit_s(&g.em, " = ");
-			sycl_expr_expected(g, unwrap(init), ty);
-		};
-		e_stmt_end(&g.em);
+		sycl_let(g, n, true);
 		return;
 	};
 
 	// Assignment
 	if (k == N_ASGN) {
-		let target = t_first_nn(n);
-		let val = t_next_nn(target);
-		let expected = sycl_expected_from_target(g, target);
-		if (expected != null) {
-			let typ = unwrap(expected);
-			if (typ.kind == N_T_PTR && (typ.flags & F_NULLABLE) == 0) {
-				if (val.kind == N_NULL) {
-					sycl_err(g, val.ref, "cannot assign null to non-nullable pointer");
-				};
-				let val_ty = get_expr_type(g, val);
-				match (val_ty) {
-				case let vt: *tnode =>
-					if (vt.kind == N_T_PTR && (vt.flags & F_NULLABLE) != 0) {
-						sycl_err(g, val.ref, "cannot assign nullable pointer to non-nullable");
-					};
-				case null => void;
-				};
-			};
-			sycl_check_expr_match(g, expected, val);
-		};
-		if (sycl_emit_slice_assign(g, target, val, expected, n.ival: u16)) {
-			return;
-		};
-
-		sycl_expr(g, target);
-		sycl_emit_asgn_op(g, n.ival: u16);
-		sycl_expr_expected(g, val, expected);
-		e_stmt_end(&g.em);
+		sycl_asgn(g, n, true);
 		return;
 	};
 
@@ -1895,22 +2127,31 @@ fn sycl_stmt(g: *codegen, n: *tnode) void = {
 		return;
 	};
 
-	// If statement
+	// If statement. The parser chains `else if`: the else part of an N_IF
+	// is either a block or the next N_IF, whose children are a condition
+	// and blocks and must not be emitted as the statements of a block.
 	if (k == N_IF) {
-		emit_s(&g.em, "if");
-		emit_s(&g.em, " (");
-		let cond = t_first_nn(n);
-		sycl_expr(g, cond);
-		e_c(&g.em, ')');
-		e_sp(&g.em);
-		let then_block = t_next_nn(cond);
-		sycl_block(g, then_block);
-		let else_opt = then_block.next;
-		if (else_opt != null) {
+		let if_node: *tnode = n;
+		for (true) {
+			emit_s(&g.em, "if");
+			emit_s(&g.em, " (");
+			let cond = t_first_nn(if_node);
+			sycl_expr(g, cond);
+			e_c(&g.em, ')');
+			e_sp(&g.em);
+			let then_block = t_next_nn(cond);
+			sycl_block(g, then_block);
+			let else_opt = then_block.next;
+			if (else_opt == null) { break; };
+			let else_node: *tnode = unwrap(else_opt);
 			e_sp(&g.em);
 			emit_s(&g.em, "else");
 			e_sp(&g.em);
-			sycl_block(g, unwrap(else_opt));
+			if (else_node.kind != N_IF) {
+				sycl_block(g, else_node);
+				break;
+			};
+			if_node = else_node;
 		};
 		e_nl(&g.em);
 		return;
@@ -1918,35 +2159,39 @@ fn sycl_stmt(g: *codegen, n: *tnode) void = {
 
 	// For loop
 	if (k == N_FOR) {
-		let init_opt = t_first(n);
+		let init_opt: nullable *tnode = null;
 		let cond_opt: nullable *tnode = null;
 		let after_opt: nullable *tnode = null;
-		let body_opt: nullable *tnode = null;
+		let part_opt = t_first(n);
 
-		// Determine loop structure by counting children
-		// Structure 1: for (cond) { body } -> 2 children (cond, body)
-		// Structure 2: for (init; cond; after) { body } -> 4 children
-		if (init_opt != null) {
-			cond_opt = unwrap(init_opt).next;
-			if (cond_opt != null) {
-				after_opt = unwrap(cond_opt).next;
-				if (after_opt != null) {
-					body_opt = unwrap(after_opt).next;
-				} else {
-					// Only 2 children: init is actually the condition, cond is body
-					body_opt = cond_opt;
-					cond_opt = init_opt;
-					init_opt = null;
-				};
+		// for (cond) { body } is flagged F_NULLABLE by the parser. Otherwise
+		// n.ival says which of init, cond and after are present (cond and
+		// after may be empty); the children follow in that order, body last.
+		if ((n.flags & F_NULLABLE) != 0) {
+			cond_opt = part_opt;
+			if (part_opt != null) { part_opt = unwrap(part_opt).next; };
+		} else {
+			if ((n.ival & FOR_PART_INIT) != 0 && part_opt != null) {
+				init_opt = part_opt;
+				part_opt = unwrap(part_opt).next;
+			};
+			if ((n.ival & FOR_PART_COND) != 0 && part_opt != null) {
+				cond_opt = part_opt;
+				part_opt = unwrap(part_opt).next;
+			};
+			if ((n.ival & FOR_PART_AFTER) != 0 && part_opt != null) {
+				after_opt = part_opt;
+				part_opt = unwrap(part_opt).next;
 			};
 		};
+		let body_opt = part_opt;
 
 		emit_s(&g.em, "for");
 		emit_s(&g.em, " (");
 
 		// Init part
 		if (init_opt != null) {
-			sycl_expr(g, unwrap(init_opt));
+			sycl_for_clause(g, unwrap(init_opt));
 		};
 		emit_s(&g.em, "; ");
 
@@ -1958,7 +2203,7 @@ fn sycl_stmt(g: *codegen, n: *tnode) void = {
 
 		// After part
 		if (after_opt != null) {
-			sycl_expr(g, unwrap(after_opt));
+			sycl_for_clause(g, unwrap(after_opt));
 		};
 
 		e_c(&g.em, ')');
@@ -2032,6 +2277,12 @@ fn sycl_stmt(g: *codegen, n: *tnode) void = {
 	// Expression statement
 	if (k == N_EXPR_STMT) {
 		let stmt_expr = t_first_nn(n);
+		// `void;` and `case null => void;` do nothing
+		if (stmt_expr.kind == N_T_PRIM && bref_match(stmt_expr.ref, "void", g.t.src)) {
+			emit_s(&g.em, "(void)0");
+			e_stmt_end(&g.em);
+			return;
+		};
 		if (stmt_expr.kind == N_ASSERT) {
 			let stmt_assert_cond = t_first_nn(stmt_expr);
 			emit_s(&g.em, "if");
@@ -2065,9 +2316,13 @@ fn sycl_stmt(g: *codegen, n: *tnode) void = {
 		return;
 	};
 
-	// Unsupported
-	emit_s(&g.em, "/* unsupported stmt */;");
-	e_nl(&g.em);
+	// Unsupported: fail the transpile. A placeholder comment here left the
+	// statement out of C++ that still compiled.
+	if (k == N_SWITCH) {
+		sycl_err(g, sycl_node_ref(n),
+			"switch statements are not supported in SYCL; use if / else if");
+	};
+	sycl_err(g, sycl_node_ref(n), "unsupported statement in SYCL");
 };
 
 fn sycl_block(g: *codegen, n: *tnode) void = {
@@ -3468,6 +3723,7 @@ fn sycl_emit_struct_typedefs(g: *codegen, unit: *tnode) void = {
 	for (decl_opt != null) {
 		let decl = unwrap(decl_opt);
 		if (decl.kind == N_TYPEDEF) {
+			sycl_cur_ref = decl.ref;
 			let ty = t_first_nn(decl);
 			if (ty.kind == N_T_STRUCT) {
 				emit_s(&g.em, "typedef struct ");
@@ -3508,15 +3764,20 @@ fn sycl_emit_global_const(g: *codegen, name: bref, ty: *tnode, init: *tnode) voi
 	e_nl(&g.em);
 };
 
+// Module-level constants, in source order: `const NAME: T = value;` and
+// `def NAME[: T] = value;`. The C backend turns a def into a #define; here
+// it is a typed constant like a const global, so device functions and
+// kernels can use it.
 fn sycl_emit_globals(g: *codegen, unit: *tnode) void = {
 	let decl_opt = t_first(unit);
 	for (decl_opt != null) {
 		let decl = unwrap(decl_opt);
-		if (decl.kind != N_GLOBAL) {
+		if (decl.kind != N_GLOBAL && decl.kind != N_DEF) {
 			decl_opt = decl.next;
 			continue;
 		};
-		if ((decl.flags & F_MUTABLE) != 0) {
+		sycl_cur_ref = decl.ref;
+		if (decl.kind == N_GLOBAL && (decl.flags & F_MUTABLE) != 0) {
 			sycl_err(g, decl.ref, "mutable globals are not supported in SYCL");
 			decl_opt = decl.next;
 			continue;
@@ -3538,7 +3799,15 @@ fn sycl_emit_globals(g: *codegen, unit: *tnode) void = {
 		case let inferred: *tnode =>
 			sycl_emit_global_const(g, decl.ref, inferred, init_expr);
 		case null =>
-			sycl_err(g, decl.ref, "global requires explicit type in SYCL");
+			if (decl.kind == N_DEF) {
+				// e.g. `def N = 16;`: the initializer alone fixes the type
+				ef1_b(&g.em, "static const auto % = ", decl.ref);
+				sycl_expr(g, init_expr);
+				e_stmt_end(&g.em);
+				e_nl(&g.em);
+			} else {
+				sycl_err(g, decl.ref, "global requires explicit type in SYCL");
+			};
 		};
 		decl_opt = decl.next;
 	};
@@ -3574,6 +3843,7 @@ fn pkgen_generate_sycl(g: *codegen) void = {
 
 	// Kernel launch declarations
 	for (let decl_idx = 0z; decl_idx < sycl_kernel_count; decl_idx += 1) {
+		sycl_cur_ref = sycl_kernels[decl_idx].name;
 		sycl_emit_c_api_kernel_declaration(g, &sycl_kernels[decl_idx]);
 		sycl_emit_c_api_kernel_async_declaration(g, &sycl_kernels[decl_idx]);
 	};
@@ -3612,12 +3882,14 @@ fn pkgen_generate_sycl(g: *codegen) void = {
 
 	// === Emit kernel classes ===
 	for (let class_idx = 0z; class_idx < sycl_kernel_count; class_idx += 1) {
+		sycl_cur_ref = sycl_kernels[class_idx].name;
 		sycl_emit_kernel_class(g, &sycl_kernels[class_idx]);
 		e_nl(&g.em);
 	};
 
 	// === Emit launch helpers ===
 	for (let launch_idx = 0z; launch_idx < sycl_kernel_count; launch_idx += 1) {
+		sycl_cur_ref = sycl_kernels[launch_idx].name;
 		sycl_emit_launch_helper(g, &sycl_kernels[launch_idx]);
 		e_nl(&g.em);
 	};
@@ -3627,6 +3899,7 @@ fn pkgen_generate_sycl(g: *codegen) void = {
 	e_nl(&g.em);
 
 	for (let impl_idx = 0z; impl_idx < sycl_kernel_count; impl_idx += 1) {
+		sycl_cur_ref = sycl_kernels[impl_idx].name;
 		sycl_emit_c_api_kernel_implementation(g, &sycl_kernels[impl_idx]);
 		sycl_emit_c_api_kernel_async_implementation(g, &sycl_kernels[impl_idx]);
 		e_nl(&g.em);

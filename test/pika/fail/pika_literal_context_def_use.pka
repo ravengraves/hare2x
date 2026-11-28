@@ -1,0 +1,12 @@
+// EXPECT: 10:14: error: integer constant STEP (300) does not fit in u8 (range 0 to 255)
+// A def without a type is its literal under a name. It is checked where
+// the name is used, as the literal would be: `#define STEP 300` and
+// `uint8_t x = STEP;` truncated in the same way.
+
+def STEP = 300;
+
+export fn main() void = {
+	let wide: i32 = STEP;
+	let x: u8 = STEP;
+	assert(wide == 300i32 && x == 44u8);
+};

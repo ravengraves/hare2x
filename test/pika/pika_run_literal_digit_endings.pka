@@ -1,0 +1,65 @@
+// pika_run_literal_digit_endings.pka - the value of a literal whose digits
+// end like a type suffix (8, 16, 32, 64), in every base, with and without a
+// suffix after them. The C backend took a trailing 64 for the suffix of an
+// i64 (see pika_c_run_literal_digits_64); the values were right, and they
+// stay right in every backend.
+
+def SIXTY_FOUR: i32 = 1064;
+
+type level = enum u32 {
+	LOW = 164,
+	MID = 0x64,
+	HIGH = 0o164,
+};
+
+fn at(table: []i32, i: size) i32 = {
+	return table[i];
+};
+
+export fn main() void = {
+	// Decimal
+	assert(164 - 100 == 64);
+	assert(264 / 4 == 66);
+	assert(1_64 == 164);
+	assert(108 + 116 + 132 == 356);
+
+	// Hex, octal, binary
+	assert(0x64 == 100);
+	assert(0x1064 == 4196);
+	assert(0x8 + 0x16 + 0x32 == 80);
+	assert(0o164 == 116);
+	assert(0o64 == 52);
+	assert(0o16 + 0o32 == 40);
+	assert(0b1000000 == 64);
+	assert(0b100000 == 32);
+
+	// With a suffix after the digits
+	let a: i64 = 164i64;
+	let b: u64 = 0x64u64;
+	let c: i32 = 0o164i32;
+	let d: u16 = 0b1000000u16;
+	let e: u8 = 164u8;
+	let f: size = 264z;
+	let g: i8 = 64i8;
+	let h: i16 = 1064i16;
+	assert(a == 164i64 && b == 100u64 && c == 116i32 && d == 64u16);
+	assert(e == 164u8 && f == 264z && g == 64i8 && h == 1064i16);
+	assert(a / 4i64 == 41i64);
+
+	// A constant, enum values, an array size and an index
+	assert(SIXTY_FOUR == 1064);
+	assert(level::LOW: u32 == 164u32);
+	assert(level::MID: u32 == 100u32);
+	assert(level::HIGH: u32 == 116u32);
+	let table: [264]i32 = [0...];
+	table[164] = 64;
+	table[0x64] = 0x64;
+	assert(len(table) == 264);
+	assert(at(table[64..], 100) == 64);
+	assert(table[100] == 100);
+
+	// A negated literal
+	let n: i32 = -164;
+	assert(n + 264 == 100);
+	assert(-0x64 == -100);
+};

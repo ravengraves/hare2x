@@ -1,0 +1,11 @@
+// EXPECT: 6:13: error: Pika does not allow union types; use tagged unions (T | U) with match, or use pointer casts for reinterpretation
+// Untagged unions are not part of Pika (docs/pika.md, "Types Removed"): the
+// parser rejects the type. A tagged union (f32 | u32) with match, or a
+// pointer cast, takes its place.
+
+type bits = union { f: f32, u: u32 };
+
+export fn main() void = {
+	let b = bits { u = 0x3f800000u32 };
+	assert(b.f == 1.0f32);
+};

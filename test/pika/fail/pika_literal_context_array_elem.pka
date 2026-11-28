@@ -1,0 +1,8 @@
+// EXPECT: 6:28: error: integer literal -129 does not fit in i8 (range -128 to 127)
+// An element of an array literal, in an array and in a slice
+
+export fn main() void = {
+	let a: [3]u8 = [0, 255, 0];
+	let s: []i8 = [-128, 127, -129];
+	assert(a[1] == 255u8 && s[2] == 127i8);
+};

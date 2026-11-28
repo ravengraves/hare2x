@@ -1,0 +1,13 @@
+// EXPECT: 6:9: error: integer literal 256 does not fit in u8 (range 0 to 255)
+// Assignment to an element of an array and of an unbounded array
+
+fn fill(a: *[*]u8) void = {
+	a[0] = 255;
+	a[1] = 256;
+};
+
+export fn main() void = {
+	let buf: [2]u8 = [0, 0];
+	fill(&buf: *[*]u8);
+	assert(buf[1] == 0u8);
+};

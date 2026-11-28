@@ -1,0 +1,10 @@
+// EXPECT: 5:9: error: integer literal 256 does not fit in u8 (range 0 to 255)
+// The value of return takes the return type
+
+fn code() u8 = {
+	return 256;
+};
+
+export fn main() void = {
+	assert(code() == 0u8);
+};

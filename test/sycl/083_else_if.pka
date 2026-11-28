@@ -1,0 +1,65 @@
+
+// else if chains: exactly one branch runs, in a device function, in a
+// kernel body and in an if expression
+
+// The value of every other branch would change the result
+fn pick(u: u32) i64 = {
+	let v: i64 = 0i64;
+	if (u > 5u32) {
+		v += 1i64;
+	} else if (u == 3u32) {
+		v -= 1i64;
+	} else {
+		v += 2i64;
+	};
+	return v;
+};
+
+// Four branches, no final else
+fn band(u: u32) i64 = {
+	let v: i64 = 100i64;
+	if (u < 2u32) {
+		v *= 2i64;
+	} else if (u < 4u32) {
+		v *= 3i64;
+	} else if (u < 6u32) {
+		v *= 5i64;
+	} else if (u < 8u32) {
+		v *= 7i64;
+	};
+	return v;
+};
+
+fn grade(u: u32) i64 = {
+	let g: i64 = if (u < 3u32) {
+		yield 1000i64;
+	} else if (u < 6u32) {
+		yield 2000i64;
+	} else {
+		yield 3000i64;
+	};
+	return g;
+};
+
+#[kernel] fn else_if(
+	idx: sycl::id1,
+	#[global] #[read] input: *[*]u32,
+	#[global] #[write] output: *[*]i64,
+	N: size
+) void = {
+	let i = idx[0];
+	if (i < N) {
+		let u = input[i];
+		let r: i64 = pick(u) + band(u) + grade(u);
+		if (u == 0u32) {
+			r += 10000i64;
+		} else if (u == 1u32) {
+			r += 20000i64;
+		} else if (u == 2u32) {
+			r += 30000i64;
+		} else {
+			r += 40000i64;
+		};
+		output[i] = r;
+	};
+};

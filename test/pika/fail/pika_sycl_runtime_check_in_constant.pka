@@ -1,0 +1,18 @@
+-T sycl
+// EXPECT: 13:20: error: runtime-checked operation outside a function in SYCL
+// A failed assert, abort or slice check is reported through the error
+// accessor of a kernel, which a function receives as a parameter. The
+// initializer of a constant is not in a function and has no accessor to
+// pass. The call below was emitted as `checked((uint32_t)(3), /*no_error*/)`,
+// an empty argument, and pika2c exited 0. Lines are counted from the one
+// after the -T directive.
+fn checked(x: u32) u32 = {
+	assert(x > 0u32);
+	return x;
+};
+
+const LIMIT: u32 = checked(3u32);
+
+fn scaled(x: u32) u32 = {
+	return x * LIMIT;
+};

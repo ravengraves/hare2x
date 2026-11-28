@@ -1,0 +1,45 @@
+// pika_c_run_literal_wide.pka - a literal of 2^63 or more is an unsigned
+// constant in the C output, whatever place it is written in. It used to be
+// printed from its i64 bit pattern: 18446744073709551615 came out as -1,
+// which is the right value only where the place is a u64.
+//
+// C backend only (test_pika_js.js skips pika_c_*): the JS backend has no
+// integer types, a u64 of 2^63 or more is a negative JS number there, and an
+// explicit cast converts nothing.
+
+fn top_bit(x: u64) u64 = {
+	return x >> 63u64;
+};
+
+export fn main() void = {
+	// Without a type the variable is a u64, not an int holding -1
+	let a = 18446744073709551615;
+	assert(a / 2 == 9223372036854775807);
+	assert(a > 0);
+	let b = 9223372036854775808;
+	assert(b / 2 == 4611686018427387904);
+
+	// In a float the value is 2^63, not -2^63
+	let c: f64 = 9223372036854775808;
+	assert(c > 0.0);
+	assert(c / 2.0 == 4611686018427387904.0);
+
+	// Every base
+	let d: u64 = 0o1777777777777777777777;
+	let e: u64 = 0b1000000000000000000000000000000000000000000000000000000000000001;
+	let f: u64 = 0xffff_ffff_ffff_ffff;
+	let g: u64 = 18_446_744_073_709_551_615;
+	assert(d == f && g == f);
+	assert(top_bit(e) == 1u64 && (e & 1u64) == 1u64);
+	assert(top_bit(18446744073709551615) == 1u64);
+
+	// The smallest i64, with and without a type to take
+	let h: i64 = -9223372036854775808;
+	let i = -9223372036854775808;
+	assert(h < 0i64 && h + 9223372036854775807i64 == -1i64);
+	assert(i < 0 && i == h);
+
+	// An explicit cast is a request to convert and is not range-checked
+	let j: u8 = 300: u8;
+	assert(j == 44u8);
+};

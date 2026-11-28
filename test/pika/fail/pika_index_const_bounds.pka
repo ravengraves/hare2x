@@ -1,0 +1,9 @@
+// EXPECT: 7:12: error: index out of bounds
+// A literal index into an array of literal length is checked here, as Hare
+// checks it, and not at run time.
+export fn main() void = {
+	let a: [4]i32 = [1, 2, 3, 4];
+	let ok = a[3];
+	let x = a[4];
+	assert(ok == 4 && x == 0);
+};

@@ -1,0 +1,10 @@
+// EXPECT-ABORT: <stdin>:8:16: slice or array access out of bounds
+// An index into a global array is checked. The C backend did not know the
+// types of globals and emitted the index as it stood.
+let TABLE: [4]i32 = [1, 2, 3, 4];
+
+export fn _main() void = {
+	let i: size = 7;
+	let x = TABLE[i];
+	assert(x == 0);
+};

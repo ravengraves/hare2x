@@ -1,0 +1,9 @@
+-T sycl
+// EXPECT: 6:6: error: type mismatch
+// An error about a node that has no token of its own (the index expression)
+// is reported at its statement, not at line 1, column 1. Lines are counted
+// from the one after the -T directive.
+fn load(a: *[*]u32, i: size) i64 = {
+	let w: i64 = a[i];
+	return w;
+};

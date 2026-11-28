@@ -72,6 +72,21 @@ run_fail_test() {
 
     local cfile="$TMPDIR/${name}.c"
 
+    # A test can name the error it expects in a line "// EXPECT: <text>".
+    # pika2c itself must then reject the file with that text in the first
+    # line it prints (the lines after it quote the source).
+    local expect
+    expect=$(sed -n 's|^// EXPECT: ||p' "$file" | head -n 1)
+    if [ -n "$expect" ]; then
+        if "$TMPDIR/pika2c" < "$file" > "$cfile" 2> "$TMPDIR/${name}.err"; then
+            fail "should have failed"; return
+        fi
+        if ! head -n 1 "$TMPDIR/${name}.err" | grep -qF -- "$expect"; then
+            fail "expected error: $expect"; return
+        fi
+        pass; return
+    fi
+
     # First check: does pika2c reject it?
     if ! "$TMPDIR/pika2c" < "$file" > "$cfile" 2> /dev/null; then
         pass; return
@@ -106,11 +121,22 @@ run_runtime_test() {
         return
     fi
 
-    if "$binfile" 2>/dev/null; then
+    if "$binfile" 2> "$TMPDIR/${name}.abort"; then
         fail "should have aborted"
-    else
-        pass
+        return
     fi
+
+    # A test can name what the abort has to say in a line
+    # "// EXPECT-ABORT: <text>", for example the position and the message:
+    # "<stdin>:9:10: slice or array access out of bounds". The handler of
+    # lib/pika/rt_cstd.c prints "abort at <file>:<line>:<col>: <message>".
+    local expect
+    expect=$(sed -n 's|^// EXPECT-ABORT: ||p' "$file" | head -n 1)
+    if [ -n "$expect" ] && ! grep -qF -- "$expect" "$TMPDIR/${name}.abort"; then
+        fail "expected abort: $expect"
+        return
+    fi
+    pass
 }
 
 echo "=== pika2c  Success Tests ===" && echo
@@ -120,21 +146,32 @@ for f in test/pika/*.pka; do
     run_test "$(basename ${f%.pka})" "$f"
 done
 
-echo && echo "=== pika2c  Pika-Only Compile Tests ===" && echo
+# pika_*.pka are skipped by the hare2c suites. They are compiled only,
+# except pika_run_*.pka, which have a main and are run like the tests above.
+# pika_c_run_*.pka are run too; test_pika_js.js skips pika_c_*, which test
+# what only the C backend can represent.
+echo && echo "=== pika2c  Pika-Only Tests ===" && echo
 for f in test/pika/pika_*.pka; do
-    [ -f "$f" ] && run_compile_test "$(basename ${f%.pka})" "$f"
+    [ -f "$f" ] || continue
+    case "$(basename "$f")" in
+    pika_run_*|pika_c_run_*) run_test "$(basename ${f%.pka})" "$f";;
+    *) run_compile_test "$(basename ${f%.pka})" "$f";;
+    esac
 done
 
 echo && echo "=== pika2c  Compile-Time Fail Tests ===" && echo
 for f in test/pika/fail/*.pka; do
     if [ -f "$f" ]; then
-        case "$(basename "$f")" in runtime_*) continue;; esac
+        case "$(basename "$f")" in runtime_*|pika_runtime_*) continue;; esac
         run_fail_test "$(basename ${f%.pka})" "$f"
     fi
 done
 
+# runtime_*.pka are also run by the hare2c suites. pika_runtime_*.pka abort
+# only when compiled by pika2c (hare2c does not check slicing), and the
+# hare2c suites skip them like every other *pika* fail test.
 echo && echo "=== pika2c  Runtime Fail Tests ===" && echo
-for f in test/pika/fail/runtime_*.pka; do
+for f in test/pika/fail/runtime_*.pka test/pika/fail/pika_runtime_*.pka; do
     [ -f "$f" ] && run_runtime_test "$(basename ${f%.pka})" "$f"
 done
 

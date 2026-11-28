@@ -1,0 +1,15 @@
+// EXPECT: 8:9: error: integer literal 256 does not fit in u8 (range 0 to 255)
+// The value of yield in an if expression that initializes a typed variable
+
+fn level(on: bool) u8 = {
+	let v: u8 = if (on) {
+		yield 255;
+	} else {
+		yield 256;
+	};
+	return v;
+};
+
+export fn main() void = {
+	assert(level(false) == 0u8);
+};

@@ -149,8 +149,8 @@ export fn main() void = {
 **Overview**  
 Pika supports the usual set of systems-language types: fixed-width integers
 (`i32`, `u64`), `bool`, floats (`f32`, `f64`), pointer-sized types (`size`,
-`uintptr`), plus composite types like arrays, slices, structs, unions, enums,
-and tagged unions. Integer literals can be suffixed (`10u8`, `0z`), and you cast
+`uintptr`), plus composite types like arrays, slices, structs, enums, and
+tagged unions. Integer literals can be suffixed (`10u8`, `0z`), and you cast
 with `expr: Type`.
 
 **Description**  
@@ -266,7 +266,9 @@ export fn main() void = {
 **Overview**  
 Arrays (`[N]T` and `[_]T`) are fixed-size values. Slices (`[]T`) are views into
 arrays (or other slices). Indexing arrays and slices is bounds-checked at
-runtime: out-of-range access aborts.
+runtime: out-of-range access aborts. So is slicing: `a[lo..hi]` aborts unless
+`lo <= hi` and `hi <= len(a)`. Literal indexes and bounds that cannot fit an
+array of literal length are compile errors.
 
 **Description**  
 The standard pattern is: keep data in an array, take slices of it to pass into
@@ -538,7 +540,8 @@ Pika tries to make "the safe thing" the default:
 - No variable shadowing (fewer scope surprises)
 
 Pika also has escape hatches you should treat as "unsafe by review," such as
-untagged `union` and unbounded pointers `*[*]T`.
+pointer casts and unbounded pointers `*[*]T`. It has no untagged `union`: the
+compiler rejects the type.
 
 **Description**  
 Safety in Pika isn't about making bugs impossible; it's about making bugs loud.

@@ -8,7 +8,18 @@ def SYCL_ERROR_REF_MEMBER: u8 = 2;
 // Track which error accessor name should be emitted in the current scope.
 let sycl_current_error_ref: u8 = SYCL_ERROR_REF_NONE;
 
-fn sycl_emit_error_ref(g: *codegen) void = {
+// A device function receives the error accessor as a parameter only if it
+// needs one. What needs one is decided where it is emitted, here: a failed
+// assert, an abort, a checked slice operation, a call to a function that
+// takes the accessor. While the device functions are emitted, a request made
+// by a function that was not given the accessor is recorded, and
+// sycl_emit_device_functions gives it the parameter and emits the functions
+// again.
+let sycl_in_device_fn: bool = false;
+let sycl_error_ref_missed: bool = false;
+
+// pos: the operation that needs the accessor, for the error below
+fn sycl_emit_error_ref(g: *codegen, pos: size) void = {
 	if (sycl_current_error_ref == SYCL_ERROR_REF_PARAM) {
 		emit_s(&g.em, "psycl_error_acc");
 		return;
@@ -17,7 +28,17 @@ fn sycl_emit_error_ref(g: *codegen) void = {
 		emit_s(&g.em, "psycl_error_acc_");
 		return;
 	};
-	emit_s(&g.em, "/*no_error*/");
+	if (sycl_in_device_fn) {
+		// This text is dropped: the function is emitted again
+		sycl_error_ref_missed = true;
+		emit_s(&g.em, "psycl_error_acc");
+		return;
+	};
+	// Not in a kernel and not in a function that can be given the accessor
+	// (the initializer of a constant). This used to emit an empty argument,
+	// `f(x, /*no_error*/)`, which is not C++.
+	err_at(pos, g.t.src, g.t.src_len,
+		"runtime-checked operation outside a function in SYCL: assert, abort, slice operations and functions that use them need the error buffer of a kernel (compute the value in a function)");
 };
 
 fn sycl_emit_symbol_name(g: *codegen, n: *tnode) bool = {
@@ -52,7 +73,7 @@ fn sycl_emit_return_default(g: *codegen) void = {
 fn sycl_emit_fail_call(g: *codegen, code: u32, pos: size) void = {
 	let lc = pos_to_line_col(pos, g.t.src, g.t.src_len);
 	emit_s(&g.em, "psycl_fail(");
-	sycl_emit_error_ref(g);
+	sycl_emit_error_ref(g, pos);
 	emit_s(&g.em, ", ");
 	e_u(&g.em, code: u64);
 	emit_s(&g.em, ", ");
@@ -796,8 +817,19 @@ fn sycl_emit_expr_field(g: *codegen, expr: *tnode, field: str) void = {
 fn sycl_emit_error_args(g: *codegen, pos: size) void = {
 	let lc = pos_to_line_col(pos, g.t.src, g.t.src_len);
 	emit_s(&g.em, ", ");
-	sycl_emit_error_ref(g);
+	sycl_emit_error_ref(g, pos);
 	ef2_i(&g.em, ", %, %", lc.line: i64, lc.col: i64);
+};
+
+// Source position a failed runtime check of an index or a slice reports.
+// The parser builds N_IDX and N_SLICE without a token, so their own ref is
+// empty: every such failure was reported as line 1, column 1. Take the
+// first token of the expression instead, or the statement being generated
+// when it has none.
+fn sycl_check_pos(n: *tnode) size = {
+	let r = sycl_node_ref(n);
+	if (bref_is_empty(r)) { r = sycl_cur_ref; };
+	return r.pos;
 };
 
 fn sycl_emit_slice_field(g: *codegen, slice_expr: *tnode, is_ptr: bool, field: str) void = {
@@ -959,7 +991,7 @@ fn sycl_emit_slice_expr(g: *codegen, n: *tnode) void = {
 			};
 		};
 
-		sycl_emit_error_args(g, n.ref.pos);
+		sycl_emit_error_args(g, sycl_check_pos(n));
 		e_c(&g.em, ')');
 		return;
 	};
@@ -982,7 +1014,7 @@ fn sycl_emit_slice_expr(g: *codegen, n: *tnode) void = {
 			sycl_expr(g, slice_arr);
 			e_c(&g.em, ')');
 		};
-		sycl_emit_error_args(g, n.ref.pos);
+		sycl_emit_error_args(g, sycl_check_pos(n));
 		e_c(&g.em, ')');
 		return;
 	};
@@ -1006,7 +1038,9 @@ fn sycl_emit_slice_index_expr(g: *codegen, n: *tnode, arr: *tnode, idx: *tnode) 
 	sycl_emit_slice_value(g, arr, idx_slice_is_ptr);
 	emit_s(&g.em, ", ");
 	sycl_expr(g, idx);
-	sycl_emit_error_args(g, n.ref.pos);
+	// The index is what is out of bounds: report it, as the C backend
+	// does for an array index
+	sycl_emit_error_args(g, sycl_check_pos(idx));
 	e_c(&g.em, ')');
 	return true;
 };
@@ -1040,13 +1074,16 @@ fn sycl_emit_slice_assign(
 	sycl_emit_slice_value(g, arr, slice_is_ptr);
 	emit_s(&g.em, ", ");
 	sycl_expr(g, idx);
-	sycl_emit_error_args(g, target.ref.pos);
+	sycl_emit_error_args(g, sycl_check_pos(idx));
 	emit_s(&g.em, ");");
 	e_nl(&g.em);
-	emit_s(&g.em, "if (!__psycl_slice_ptr) return;");
+	// Out of bounds: leave the function, as a failed assert does. In a
+	// function that returns a value a bare `return;` is not C++.
+	emit_s(&g.em, "if (!__psycl_slice_ptr) ");
+	sycl_emit_return_default(g);
 	e_nl(&g.em);
 	emit_s(&g.em, "*__psycl_slice_ptr");
-	sycl_emit_asgn_op(g, op);
+	sycl_emit_asgn_op(g, op, sycl_node_ref(target));
 	sycl_expr_expected(g, val, expected);
 	e_stmt_end(&g.em);
 	e_block_end(&g.em);

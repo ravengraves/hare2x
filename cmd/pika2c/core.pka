@@ -10,6 +10,8 @@ def NODE_POOL_SIZE: size = 512*1024;
 def OUTBUF_SIZE: size = 4194304;    // 4MB output
 def SRCBUF_SIZE: size = 1048576;    // 1MB input
 def DICT_SIZE: size = 8192;
+// Local variables of one function: generated straight-line functions declare more than 10,000 (8192 aborted on them).
+def VARS_DICT_SIZE: size = 262144;
 
 // Node pool (allocated in tree.ha since it needs tnode type)
 // Here we just track the index
@@ -249,7 +251,7 @@ type dict_entry = struct {
 
 // Separate dict pools: types, vars, funcs, globals
 let types_dict_entries: [8192]dict_entry = [dict_entry { key_hash = 0, key = bref { pos = 0, length = 0 }, value = 0, occupied = false }...];
-let vars_dict_entries: [8192]dict_entry = [dict_entry { key_hash = 0, key = bref { pos = 0, length = 0 }, value = 0, occupied = false }...];
+let vars_dict_entries: [262144]dict_entry = [dict_entry { key_hash = 0, key = bref { pos = 0, length = 0 }, value = 0, occupied = false }...];
 let funcs_dict_entries: [8192]dict_entry = [dict_entry { key_hash = 0, key = bref { pos = 0, length = 0 }, value = 0, occupied = false }...];
 let globals_dict_entries: [2048]dict_entry = [dict_entry { key_hash = 0, key = bref { pos = 0, length = 0 }, value = 0, occupied = false }...];
 let exported_funcs_entries: [1024]dict_entry = [dict_entry { key_hash = 0, key = bref { pos = 0, length = 0 }, value = 0, occupied = false }...];
@@ -276,7 +278,7 @@ fn dict_init_types(d: *dict, src: *[*]u8) void = {
 };
 
 fn dict_init_vars(d: *dict, src: *[*]u8) void = {
-	d.cap = DICT_SIZE;
+	d.cap = VARS_DICT_SIZE;
 	d.count = 0;
 	d.src = src;
 	d.entries = (&vars_dict_entries[0]): *[*]dict_entry;
@@ -830,7 +832,7 @@ let get_type_frames: [32]get_type_frame = [get_type_frame { state = 0, node = 0,
 let get_type_frame_top: size = 0;
 
 // ============================================================================
-// Tree Traversal Stack - For iterative tree walking (emit_bounds_checks, etc.)
+// Tree Traversal Stack - For iterative tree walking
 // ============================================================================
 
 def TREE_WALK_STACK_SIZE: size = 256;

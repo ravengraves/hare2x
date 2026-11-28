@@ -1,0 +1,834 @@
+// pkcheck.pka - Pika checks made on the tree before a backend generates code
+
+// --- Integer literals in a typed context ---
+// An integer literal without a suffix has no type in the tree. The backends
+// write it into the output as it stands and leave the conversion to the
+// target compiler, which truncates without a word: `let x: u8 = 300;` became
+// `uint8_t x = 300;` (44). check_int_contexts walks every declaration once,
+// before any backend runs, and compares such a literal with the type of the
+// place it is written in. It does so wherever the declarations of the source
+// give that place an integer type:
+//
+//   - the initializer of let, const and static let with a type annotation,
+//     of a global with one, and of def with a type
+//   - the value of an assignment or compound assignment to a variable,
+//     field, element or dereference whose type is known
+//   - an argument of a call to a function declared in the source, and the
+//     default value of a parameter
+//   - the value of return
+//   - a field initializer of a struct literal
+//   - an element of an array literal that is itself in one of these places
+//     or under a cast to an array or slice type
+//   - the value of yield in an if, switch or match expression that is
+//     itself in one of these places
+//
+// A `-` in front of the literal is part of its value: -128 fits an i8,
+// -129 does not, and -1 does not fit a u8. A def without a type whose value
+// is such a literal is the literal under a name (`#define` in the C output),
+// and is checked wherever the name stands in one of these places.
+//
+// The ranges are those of check_int_lit_range (pkparse.pka): int, intptr,
+// uint, uintptr and size are platform-sized and have the 64-bit range.
+//
+// Not checked, because the tree has no type to compare with or because the
+// output does not convert the literal: operands of binary operators and
+// comparisons, a literal under an explicit cast (`300: u8` is a request to
+// convert), case values, enum member values, array sizes and indexes, char
+// literals, arguments of functions the source does not declare, and
+// variables whose type the front end cannot infer (`let x = 5;`).
+//
+// Nothing here may reject a valid program: only the range error is raised,
+// a name the walk cannot resolve is left unchecked, and when a table is full
+// the walk stops checking instead of aborting.
+
+// Work stack of the walk. The entries are kept in parallel arrays.
+def CK_STMT: u16 = 1;       // node: statement; aux: type its yields are given
+def CK_STMTS: u16 = 2;      // node: a statement and the ones after it; aux as CK_STMT
+def CK_EXPR: u16 = 3;       // node: expression; aux: type of its place, 0 if unknown
+def CK_EXPRS: u16 = 4;      // node: an expression and its next siblings; aux as CK_EXPR
+def CK_ARGS: u16 = 5;       // node: an argument and the ones after it; aux: its N_PARAM
+def CK_FIELDS: u16 = 6;     // node: a field of a struct literal and the ones after it; aux: the struct type
+def CK_CASES: u16 = 7;      // node: an N_CASE and the ones after it; aux as CK_STMT
+def CK_DECLARE: u16 = 8;    // node: N_LET whose name becomes visible
+def CK_SCOPE_END: u16 = 9;  // aux: height of the scope log to return to
+
+// Deep enough for any nesting the parser itself survives; a block is walked
+// statement by statement, so its length does not count. (Sizes must match.)
+def CHK_STACK_SIZE: size = 65536;
+let chk_op: [65536]u16 = [0...];
+let chk_node: [65536]uintptr = [0...];
+let chk_aux: [65536]uintptr = [0...];
+let chk_top: size = 0;
+
+// Names declared since the start of the function, with what g.vars held for
+// them before, so that the end of a block can undo its declarations.
+def CHK_SCOPE_SIZE: size = 262144;
+let chk_scope_pos: [262144]size = [0...];
+let chk_scope_len: [262144]size = [0...];
+let chk_scope_saved: [262144]u64 = [0...];
+let chk_scope_had: [262144]u8 = [0...];
+let chk_scope_top: size = 0;
+
+// Set when a table is full. The rest of the function is then not checked.
+let chk_overflow: bool = false;
+// Return type of the function being walked (0 outside one)
+let chk_ret_ty: uintptr = 0;
+
+fn chk_push(op: u16, node: uintptr, aux: uintptr) void = {
+	if (chk_top >= CHK_STACK_SIZE) {
+		chk_overflow = true;
+		return;
+	};
+	chk_op[chk_top] = op;
+	chk_node[chk_top] = node;
+	chk_aux[chk_top] = aux;
+	chk_top += 1;
+};
+
+fn chk_push_opt(op: u16, node: nullable *tnode, aux: uintptr) void = {
+	match (node) {
+	case let n: *tnode => chk_push(op, n: uintptr, aux);
+	case null => void;
+	};
+};
+
+// dict_set_bref aborts on a full table. The backends have the same limits,
+// but not all of them register the same names, so the check must not be the
+// one that runs into them.
+fn chk_dict_put(d: *dict, key: bref, val: u64) bool = {
+	if ((d.count + 2) * 10 > d.cap * 7) { return false; };
+	dict_set_bref(d, key, val);
+	return true;
+};
+
+fn chk_declare(g: *codegen, name: bref, ty: u64) void = {
+	if (chk_scope_top >= CHK_SCOPE_SIZE) {
+		chk_overflow = true;
+		return;
+	};
+	let had: u8 = 0;
+	let saved: u64 = 0;
+	if (dict_has_bref(&g.vars, name)) {
+		had = 1;
+		saved = dict_get_bref(&g.vars, name);
+	};
+	if (!chk_dict_put(&g.vars, name, ty)) {
+		// An outer variable of the same name would now be found instead
+		chk_overflow = true;
+		return;
+	};
+	chk_scope_pos[chk_scope_top] = name.pos;
+	chk_scope_len[chk_scope_top] = name.length;
+	chk_scope_saved[chk_scope_top] = saved;
+	chk_scope_had[chk_scope_top] = had;
+	chk_scope_top += 1;
+};
+
+fn chk_scope_restore(g: *codegen, mark: size) void = {
+	for (chk_scope_top > mark) {
+		chk_scope_top -= 1;
+		let name = bref_new(chk_scope_pos[chk_scope_top], chk_scope_len[chk_scope_top]);
+		if (chk_scope_had[chk_scope_top] != 0) {
+			dict_set_bref(&g.vars, name, chk_scope_saved[chk_scope_top]);
+		} else {
+			dict_remove_bref(&g.vars, name);
+		};
+	};
+};
+
+// Type of an expression where get_expr_type can give one without side
+// effects. It raises errors of its own on an if, switch or match expression
+// and aborts on a chain deeper than its frame stack; neither is this
+// check's to report.
+fn chk_expr_type(g: *codegen, n: *tnode) nullable *tnode = {
+	let cur: *tnode = n;
+	let depth = 0z;
+	for (true) {
+		let k = cur.kind;
+		if (k == N_MATCH || k == N_IF || k == N_SWITCH) { return null; };
+		let descends = k == N_IDX || k == N_FLD || k == N_SLICE || k == N_ARR_LIT ||
+			(k == N_UN && (cur.ival == TK_STAR: i64 || cur.ival == TK_AMP: i64));
+		if (!descends) { break; };
+		depth += 1;
+		if (depth > 16) { return null; };
+		match (t_first(cur)) {
+		case let c: *tnode => cur = c;
+		case null => return null;
+		};
+	};
+	return get_expr_type(g, n);
+};
+
+// The integer type a type node stands for, as the token a literal suffix
+// would give (0 if it is not an integer type). int and intptr, and uint,
+// uintptr and size, are platform-sized and have the 64-bit range, the
+// widest they are on any target, as for a typed literal.
+fn chk_int_tok(g: *codegen, ty: *tnode) u16 = {
+	let t: *tnode = ty;
+	match (resolve_alias_type(g, ty)) {
+	case let resolved: *tnode => t = resolved;
+	case null => return 0;
+	};
+	if (t.kind != N_T_PRIM) { return 0; };
+	let src = g.t.src;
+	let r = t.ref;
+	if (r.length == 0) {
+		let tok = t.ival: u16;
+		if (tok == TK_U8 || tok == TK_U16 || tok == TK_U32 || tok == TK_U64 ||
+			tok == TK_I8 || tok == TK_I16 || tok == TK_I32 || tok == TK_I64 ||
+			tok == TK_SIZE || tok == TK_UINTPTR || tok == TK_PRIM_INT || tok == TK_PRIM_UINT) {
+			return tok;
+		};
+		return 0;
+	};
+	if (bref_match(r, "u8", src)) { return TK_U8; };
+	if (bref_match(r, "u16", src)) { return TK_U16; };
+	if (bref_match(r, "u32", src)) { return TK_U32; };
+	if (bref_match(r, "u64", src)) { return TK_U64; };
+	if (bref_match(r, "i8", src)) { return TK_I8; };
+	if (bref_match(r, "i16", src)) { return TK_I16; };
+	if (bref_match(r, "i32", src)) { return TK_I32; };
+	if (bref_match(r, "i64", src)) { return TK_I64; };
+	if (bref_match(r, "size", src)) { return TK_SIZE; };
+	if (bref_match(r, "uintptr", src)) { return TK_UINTPTR; };
+	if (bref_match(r, "int", src) || bref_match(r, "intptr", src)) { return TK_PRIM_INT; };
+	if (bref_match(r, "uint", src)) { return TK_PRIM_UINT; };
+	return 0;
+};
+
+fn chk_type_name_ref(g: *codegen, ty: *tnode) bref = {
+	match (resolve_alias_type(g, ty)) {
+	case let resolved: *tnode => return resolved.ref;
+	case null => return bref_empty();
+	};
+};
+
+// An integer literal as it can stand in a typed place: the literal, the
+// literal with a minus sign, or the name of an untyped def of either.
+type chk_lit = struct {
+	found: bool,
+	neg: bool,
+	hi: u64,
+	lo: u64,
+	digits: bref,
+	name: bref,
+};
+
+fn chk_lit_of(g: *codegen, n: *tnode) chk_lit = {
+	let info = chk_lit {
+		found = false,
+		neg = false,
+		hi = 0,
+		lo = 0,
+		digits = bref_empty(),
+		name = bref_empty()
+	};
+	let cur: *tnode = n;
+	if (cur.kind == N_ID) {
+		// A variable of this name hides the def
+		if (dict_has_bref(&g.vars, cur.ref)) { return info; };
+		let def_ptr = dict_get_bref(&g.globals, cur.ref);
+		if (def_ptr == 0) { return info; };
+		let def_node: *tnode = def_ptr: uintptr: *tnode;
+		if (def_node.kind != N_DEF) { return info; };
+		match (t_first(def_node)) {
+		case let val: *tnode =>
+			if (is_type_kind(val.kind)) { return info; };
+			info.name = cur.ref;
+			cur = val;
+		case null => return info;
+		};
+	};
+	if (cur.kind == N_UN && cur.ival == TK_MINUS: i64) {
+		match (t_first(cur)) {
+		case let inner: *tnode =>
+			if (inner.kind != N_INT) { return info; };
+			info.neg = true;
+			cur = inner;
+		case null => return info;
+		};
+	};
+	if (cur.kind != N_INT || cur.ref.length == 0) { return info; };
+	let hi: u64 = 0;
+	let lo: u64 = 0;
+	if (!int_lit_halves(cur.ref, g.t.src, &hi, &lo)) { return info; };
+	info.hi = hi;
+	info.lo = lo;
+	info.digits = cur.ref;
+	info.found = true;
+	return info;
+};
+
+fn chk_is_signed_tok(tok: u16) bool = {
+	return tok == TK_I8 || tok == TK_I16 || tok == TK_I32 || tok == TK_I64 || tok == TK_PRIM_INT;
+};
+
+// n stands in a place of type ty. If it is an integer literal and ty an
+// integer type, the value has to be in the range of the type.
+fn chk_range(g: *codegen, n: *tnode, ty: *tnode) void = {
+	let tok = chk_int_tok(g, ty);
+	if (tok == 0) { return; };
+	let lit = chk_lit_of(g, n);
+	if (!lit.found) { return; };
+	let max_hi: u64 = 0;
+	let max_lo: u64 = 0;
+	if (!int_suffix_max(tok, &max_hi, &max_lo)) { return; };
+	let fits = false;
+	if (!lit.neg) {
+		fits = lit.hi < max_hi || (lit.hi == max_hi && lit.lo <= max_lo);
+	} else if (lit.hi == 0 && lit.lo == 0) {
+		fits = true;
+	} else if (chk_is_signed_tok(tok)) {
+		// The magnitude of the minimum is one more than the maximum
+		let half: u64 = 4294967296;
+		let min_hi = max_hi;
+		let min_lo = max_lo + 1;
+		if (min_lo == half) {
+			min_hi += 1;
+			min_lo = 0;
+		};
+		fits = lit.hi < min_hi || (lit.hi == min_hi && lit.lo <= min_lo);
+	};
+	if (fits) { return; };
+
+	let src = g.t.src;
+	let sb = strbuf { data = (&int_lit_msg[0]): *[*]u8, length = 0, cap = 384 };
+	if (lit.name.length != 0) {
+		sb_s(&sb, "integer constant ");
+		if (lit.name.length <= 48) {
+			sb_bref(&sb, lit.name, src);
+		} else {
+			sb_bref(&sb, bref_new(lit.name.pos, 48), src);
+			sb_s(&sb, "...");
+		};
+		sb_s(&sb, " (");
+	} else {
+		sb_s(&sb, "integer literal ");
+	};
+	if (lit.neg) { sb_char(&sb, '-'); };
+	if (lit.digits.length <= 48) {
+		sb_bref(&sb, lit.digits, src);
+	} else {
+		sb_bref(&sb, bref_new(lit.digits.pos, 48), src);
+		sb_s(&sb, "...");
+	};
+	if (lit.name.length != 0) { sb_char(&sb, ')'); };
+	sb_s(&sb, " does not fit in ");
+	let name_ref = chk_type_name_ref(g, ty);
+	if (name_ref.length != 0 && name_ref.length <= 16) {
+		sb_bref(&sb, name_ref, src);
+	} else {
+		sb_s(&sb, int_suffix_name(tok));
+	};
+	sb_s(&sb, " (range ");
+	sb_s(&sb, int_suffix_range(tok));
+	sb_char(&sb, ')');
+	err_bref(n.ref, src, g.t.src_len,
+		strings::fromutf8_unsafe(sb.data[0..sb.length]));
+};
+
+// The function a qualified name (module::member) names: the declaration
+// whose name is the module path, mangled, and the member. As g_find_qual_fn
+// of the C backend, but indexing the table directly. That function takes
+// the address of an entry (&d.entries[i]), which the JS backend translates
+// into an index into the first entry, and this check also runs when pika2c
+// itself is JavaScript.
+fn chk_find_qual_fn(g: *codegen, q: *tnode) nullable *tnode = {
+	let mod_ref = bref_empty();
+	let member_ref = bref_empty();
+	if (!qual_id_parts(g, q, &mod_ref, &member_ref)) { return null; };
+	let cap = g.globals.cap;
+	for (let i = 0z; i < cap; i += 1) {
+		if (!g.globals.entries[i].occupied) { continue; };
+		if (!bref_eq_concat_mangled(g.globals.entries[i].key, mod_ref, member_ref, g.globals.src)) {
+			continue;
+		};
+		let found_ptr = g.globals.entries[i].value;
+		if (found_ptr == 0) { return null; };
+		let found: *tnode = found_ptr: uintptr: *tnode;
+		if (found.kind == N_FN) { return found; };
+		return null;
+	};
+	return null;
+};
+
+// The declaration a call goes to, if the source has it
+fn chk_callee(g: *codegen, callee: *tnode) nullable *tnode = {
+	if (callee.kind == N_ID) {
+		let fn_ptr = dict_get_bref(&g.globals, callee.ref);
+		if (fn_ptr == 0) { return null; };
+		let fn_node: *tnode = fn_ptr: uintptr: *tnode;
+		if (fn_node.kind != N_FN) { return null; };
+		return fn_node;
+	};
+	if (callee.kind == N_QUAL_ID) { return chk_find_qual_fn(g, callee); };
+	return null;
+};
+
+fn chk_struct_type(g: *codegen, name: bref) uintptr = {
+	let type_ptr = dict_get_bref(&g.types, name);
+	if (type_ptr == 0) { return 0; };
+	match (resolve_alias_type(g, type_ptr: uintptr: *tnode)) {
+	case let resolved: *tnode =>
+		if (resolved.kind == N_T_STRUCT) { return resolved: uintptr; };
+	case null => void;
+	};
+	return 0;
+};
+
+fn chk_field_type(g: *codegen, struct_ty: *tnode, name: bref) uintptr = {
+	let field_opt = t_first(struct_ty);
+	for (field_opt != null) {
+		let field: *tnode = unwrap(field_opt);
+		if (bref_eq(field.ref, name, g.t.src)) {
+			match (t_first(field)) {
+			case let fty: *tnode => return fty: uintptr;
+			case null => return 0;
+			};
+		};
+		field_opt = field.next;
+	};
+	return 0;
+};
+
+// Element type of the array or slice type an array literal stands in
+fn chk_elem_type(g: *codegen, ty: uintptr) uintptr = {
+	if (ty == 0) { return 0; };
+	match (resolve_alias_type(g, ty: *tnode)) {
+	case let resolved: *tnode =>
+		if (resolved.kind == N_T_ARR || resolved.kind == N_T_SLICE) {
+			match (t_first(resolved)) {
+			case let elem: *tnode => return elem: uintptr;
+			case null => return 0;
+			};
+		};
+	case null => void;
+	};
+	return 0;
+};
+
+fn chk_expr(g: *codegen, n: *tnode, ty: uintptr) void = {
+	let k = n.kind;
+	if (is_type_kind(k) || k == N_SIZE) { return; };
+	if (k == N_INT || k == N_ID) {
+		if (ty != 0) { chk_range(g, n, ty: *tnode); };
+		return;
+	};
+	if (k == N_UN && n.ival == TK_MINUS: i64 && node_is_kind(t_first(n), N_INT)) {
+		if (ty != 0) { chk_range(g, n, ty: *tnode); };
+		return;
+	};
+	if (k == N_IF || k == N_SWITCH || k == N_MATCH) {
+		// As an expression: its yields have the type of this place
+		chk_push(CK_STMT, n: uintptr, ty);
+		return;
+	};
+	if (k == N_CAST) {
+		// The operand of a cast is converted on request. An array
+		// literal is not: its elements take the element type.
+		match (t_first(n)) {
+		case let inner: *tnode =>
+			let inner_ty: uintptr = 0;
+			if (inner.kind == N_ARR_LIT) {
+				match (inner.next) {
+				case let cast_ty: *tnode => inner_ty = cast_ty: uintptr;
+				case null => void;
+				};
+			};
+			chk_push(CK_EXPR, inner: uintptr, inner_ty);
+		case null => void;
+		};
+		return;
+	};
+	if (k == N_CALL) {
+		match (t_first(n)) {
+		case let callee: *tnode =>
+			match (chk_callee(g, callee)) {
+			case let fn_node: *tnode =>
+				let param: uintptr = 0;
+				match (g_skip_symbol(fn_node)) {
+				case let p: *tnode => param = p: uintptr;
+				case null => void;
+				};
+				chk_push_opt(CK_ARGS, callee.next, param);
+			case null =>
+				chk_push_opt(CK_EXPRS, callee.next, 0);
+			};
+		case null => void;
+		};
+		return;
+	};
+	if (k == N_STRUCT_LIT) {
+		chk_push_opt(CK_FIELDS, t_first(n), chk_struct_type(g, n.ref));
+		return;
+	};
+	if (k == N_ARR_LIT) {
+		chk_push_opt(CK_EXPRS, t_first(n), chk_elem_type(g, ty));
+		return;
+	};
+	chk_push_opt(CK_EXPRS, t_first(n), 0);
+};
+
+fn chk_for(n: *tnode, yield_ty: uintptr) void = {
+	let child = t_first(n);
+	if ((n.flags & F_NULLABLE) != 0) {
+		// for (condition) body
+		match (child) {
+		case let while_cond: *tnode =>
+			chk_push_opt(CK_STMT, while_cond.next, yield_ty);
+			chk_push(CK_EXPR, while_cond: uintptr, 0);
+		case null => void;
+		};
+		return;
+	};
+	let for_init: nullable *tnode = null;
+	let for_cond: nullable *tnode = null;
+	let for_after: nullable *tnode = null;
+	if ((n.ival & FOR_PART_INIT) != 0 && child != null) {
+		for_init = child;
+		child = unwrap(child).next;
+	};
+	if ((n.ival & FOR_PART_COND) != 0 && child != null) {
+		for_cond = child;
+		child = unwrap(child).next;
+	};
+	if ((n.ival & FOR_PART_AFTER) != 0 && child != null) {
+		for_after = child;
+		child = unwrap(child).next;
+	};
+	chk_push_opt(CK_STMT, child, yield_ty);
+	chk_push_opt(CK_STMT, for_after, yield_ty);
+	chk_push_opt(CK_EXPR, for_cond, 0);
+	chk_push_opt(CK_STMT, for_init, yield_ty);
+};
+
+fn chk_stmt(g: *codegen, n: *tnode, yield_ty: uintptr) void = {
+	let k = n.kind;
+	if (k == N_BLOCK) {
+		chk_push(CK_SCOPE_END, 0, chk_scope_top: uintptr);
+		chk_push_opt(CK_STMTS, t_first(n), yield_ty);
+		return;
+	};
+	if (k == N_LET) {
+		let let_ty: uintptr = 0;
+		let init: nullable *tnode = null;
+		match (t_first(n)) {
+		case let c: *tnode =>
+			if (is_type_kind(c.kind)) {
+				let_ty = c: uintptr;
+				init = c.next;
+			} else {
+				init = c;
+			};
+		case null => void;
+		};
+		// The name is visible after its initializer
+		chk_push(CK_DECLARE, n: uintptr, 0);
+		chk_push_opt(CK_EXPR, init, let_ty);
+		return;
+	};
+	if (k == N_RET) {
+		chk_push_opt(CK_EXPR, t_first(n), chk_ret_ty);
+		return;
+	};
+	if (k == N_YIELD) {
+		chk_push_opt(CK_EXPR, t_first(n), yield_ty);
+		return;
+	};
+	if (k == N_ASGN) {
+		match (t_first(n)) {
+		case let target: *tnode =>
+			let target_ty: uintptr = 0;
+			match (chk_expr_type(g, target)) {
+			case let tt: *tnode => target_ty = tt: uintptr;
+			case null => void;
+			};
+			chk_push_opt(CK_EXPR, target.next, target_ty);
+			chk_push(CK_EXPR, target: uintptr, 0);
+		case null => void;
+		};
+		return;
+	};
+	if (k == N_EXPR_STMT) {
+		chk_push_opt(CK_EXPR, t_first(n), 0);
+		return;
+	};
+	if (k == N_IF) {
+		match (t_first(n)) {
+		case let cond: *tnode =>
+			match (cond.next) {
+			case let then_block: *tnode =>
+				chk_push_opt(CK_STMT, then_block.next, yield_ty);
+				chk_push(CK_STMT, then_block: uintptr, yield_ty);
+			case null => void;
+			};
+			chk_push(CK_EXPR, cond: uintptr, 0);
+		case null => void;
+		};
+		return;
+	};
+	if (k == N_FOR) {
+		// The loop variable is visible in the clauses and the body
+		chk_push(CK_SCOPE_END, 0, chk_scope_top: uintptr);
+		chk_for(n, yield_ty);
+		return;
+	};
+	if (k == N_SWITCH || k == N_MATCH) {
+		match (t_first(n)) {
+		case let val: *tnode =>
+			chk_push_opt(CK_CASES, val.next, yield_ty);
+			chk_push(CK_EXPR, val: uintptr, 0);
+		case null => void;
+		};
+		return;
+	};
+	if (k == N_BREAK || k == N_CONTINUE) { return; };
+	// An expression in statement position (assert, abort)
+	chk_push(CK_EXPR, n: uintptr, 0);
+};
+
+fn chk_case(g: *codegen, cn: *tnode, yield_ty: uintptr) void = {
+	let body = t_last(cn);
+	let body_ptr: uintptr = 0;
+	match (body) {
+	case let b: *tnode => body_ptr = b: uintptr;
+	case null => return;
+	};
+	if (case_has_binding(cn)) {
+		// case let name: type => the name is visible in the body
+		chk_push(CK_SCOPE_END, 0, chk_scope_top: uintptr);
+		chk_push(CK_STMT, body_ptr, yield_ty);
+		match (t_first(cn)) {
+		case let binding: *tnode =>
+			if (binding.kind == N_LET) {
+				let bind_ty: u64 = 0;
+				match (t_first(binding)) {
+				case let bt: *tnode => bind_ty = bt: uintptr: u64;
+				case null => void;
+				};
+				chk_declare(g, binding.ref, bind_ty);
+			};
+		case null => void;
+		};
+		return;
+	};
+	chk_push(CK_STMT, body_ptr, yield_ty);
+	// What stands before the body: the values of a switch case, or the
+	// type or null of a match case
+	let child = t_first(cn);
+	for (child != null) {
+		let c: *tnode = unwrap(child);
+		if (c: uintptr == body_ptr) { break; };
+		if (c.kind != N_NULL && c.kind != N_LET && !is_type_kind(c.kind)) {
+			chk_push(CK_EXPR, c: uintptr, 0);
+		};
+		child = c.next;
+	};
+};
+
+fn chk_walk(g: *codegen) void = {
+	for (chk_top > 0 && !chk_overflow) {
+		chk_top -= 1;
+		let op = chk_op[chk_top];
+		let aux = chk_aux[chk_top];
+		if (op == CK_SCOPE_END) {
+			chk_scope_restore(g, aux: size);
+			continue;
+		};
+		let n: *tnode = chk_node[chk_top]: *tnode;
+		if (op == CK_STMT) {
+			chk_stmt(g, n, aux);
+		} else if (op == CK_STMTS) {
+			chk_push_opt(CK_STMTS, n.next, aux);
+			chk_stmt(g, n, aux);
+		} else if (op == CK_EXPR) {
+			chk_expr(g, n, aux);
+		} else if (op == CK_EXPRS) {
+			chk_push_opt(CK_EXPRS, n.next, aux);
+			chk_expr(g, n, aux);
+		} else if (op == CK_ARGS) {
+			let param_ty: uintptr = 0;
+			let next_param: uintptr = 0;
+			if (aux != 0) {
+				let param: *tnode = aux: *tnode;
+				if (param.kind == N_PARAM) {
+					match (t_first(param)) {
+					case let pty: *tnode => param_ty = pty: uintptr;
+					case null => void;
+					};
+					match (param.next) {
+					case let np: *tnode => next_param = np: uintptr;
+					case null => void;
+					};
+				};
+			};
+			chk_push_opt(CK_ARGS, n.next, next_param);
+			chk_expr(g, n, param_ty);
+		} else if (op == CK_FIELDS) {
+			chk_push_opt(CK_FIELDS, n.next, aux);
+			if (n.kind == N_FIELD) {
+				let field_ty: uintptr = 0;
+				if (aux != 0) { field_ty = chk_field_type(g, aux: *tnode, n.ref); };
+				chk_push_opt(CK_EXPR, t_first(n), field_ty);
+			};
+		} else if (op == CK_CASES) {
+			chk_push_opt(CK_CASES, n.next, aux);
+			if (n.kind == N_CASE) { chk_case(g, n, aux); };
+		} else if (op == CK_DECLARE) {
+			let decl_ty: u64 = 0;
+			match (t_first(n)) {
+			case let c: *tnode =>
+				if (is_type_kind(c.kind)) {
+					decl_ty = c: uintptr: u64;
+				} else {
+					match (chk_expr_type(g, c)) {
+					case let inferred: *tnode => decl_ty = inferred: uintptr: u64;
+					case null => void;
+					};
+				};
+			case null => void;
+			};
+			chk_declare(g, n.ref, decl_ty);
+		};
+	};
+	chk_top = 0;
+};
+
+fn chk_fn(g: *codegen, n: *tnode) void = {
+	chk_overflow = false;
+	chk_ret_ty = 0;
+	let param = g_skip_symbol(n);
+	for (param != null && unwrap(param).kind == N_PARAM) {
+		let p: *tnode = unwrap(param);
+		match (t_first(p)) {
+		case let pty: *tnode =>
+			chk_declare(g, p.ref, pty: uintptr: u64);
+			chk_push_opt(CK_EXPR, pty.next, pty: uintptr);
+		case null => void;
+		};
+		param = p.next;
+	};
+	match (param) {
+	case let ret_ty: *tnode =>
+		chk_ret_ty = ret_ty: uintptr;
+		chk_push_opt(CK_STMT, ret_ty.next, 0);
+	case null => void;
+	};
+	chk_walk(g);
+	chk_scope_restore(g, 0);
+	chk_ret_ty = 0;
+	chk_overflow = false;
+};
+
+fn chk_global_init(g: *codegen, n: *tnode) void = {
+	let ty: uintptr = 0;
+	let init: nullable *tnode = null;
+	match (t_first(n)) {
+	case let c: *tnode =>
+		if (is_type_kind(c.kind)) {
+			ty = c: uintptr;
+			init = c.next;
+		} else {
+			init = c;
+		};
+	case null => void;
+	};
+	chk_overflow = false;
+	chk_push_opt(CK_EXPR, init, ty);
+	chk_walk(g);
+	chk_scope_restore(g, 0);
+	chk_overflow = false;
+};
+
+// A module-level name, which can be used before it is declared
+fn chk_register(g: *codegen, d: *tnode) void = {
+	let k = d.kind;
+	if (k == N_USE) {
+		if ((g.aliases.count + 2) * 10 <= g.aliases.cap * 7) { register_use_alias_only(g, d); };
+	} else if (k == N_TYPEDEF) {
+		match (t_first(d)) {
+		case let ty: *tnode => chk_dict_put(&g.types, d.ref, ty: uintptr: u64);
+		case null => void;
+		};
+	} else if (k == N_FN) {
+		chk_dict_put(&g.globals, d.ref, d: uintptr: u64);
+		match (g_skip_to_ret(d)) {
+		case let ret_ty: *tnode => chk_dict_put(&g.funcs, d.ref, ret_ty: uintptr: u64);
+		case null => void;
+		};
+	} else if (k == N_DEF) {
+		chk_dict_put(&g.globals, d.ref, d: uintptr: u64);
+		match (t_first(d)) {
+		case let def_ty: *tnode =>
+			if (is_type_kind(def_ty.kind)) { chk_dict_put(&g.vars, d.ref, def_ty: uintptr: u64); };
+		case null => void;
+		};
+	} else if (k == N_GLOBAL) {
+		let global_ty: u64 = 0;
+		match (t_first(d)) {
+		case let gty: *tnode =>
+			if (is_type_kind(gty.kind)) { global_ty = gty: uintptr: u64; };
+		case null => void;
+		};
+		chk_dict_put(&g.vars, d.ref, global_ty);
+	};
+};
+
+// A global without a type annotation has the type of its initializer
+fn chk_infer_global(g: *codegen, d: *tnode) void = {
+	if (d.kind != N_GLOBAL) { return; };
+	match (t_first(d)) {
+	case let init: *tnode =>
+		if (!is_type_kind(init.kind) && dict_has_bref(&g.vars, d.ref)) {
+			match (chk_expr_type(g, init)) {
+			case let inferred: *tnode =>
+				dict_set_bref(&g.vars, d.ref, inferred: uintptr: u64);
+			case null => void;
+			};
+		};
+	case null => void;
+	};
+};
+
+fn check_int_contexts(g: *codegen) void = {
+	let unit: *tnode = match (t_first(g.t.root)) {
+	case let u: *tnode => yield u;
+	case null => return;
+	};
+	// Types this check has get_expr_type build are dropped again at the end
+	let saved_node_idx = node_idx;
+	chk_top = 0;
+	chk_scope_top = 0;
+	chk_overflow = false;
+	chk_ret_ty = 0;
+
+	let decl = t_first(unit);
+	for (decl != null) {
+		chk_register(g, unwrap(decl));
+		decl = unwrap(decl).next;
+	};
+	decl = t_first(unit);
+	for (decl != null) {
+		chk_infer_global(g, unwrap(decl));
+		decl = unwrap(decl).next;
+	};
+	decl = t_first(unit);
+	for (decl != null) {
+		let d: *tnode = unwrap(decl);
+		if (d.kind == N_FN) {
+			chk_fn(g, d);
+		} else if (d.kind == N_DEF || d.kind == N_GLOBAL) {
+			chk_global_init(g, d);
+		};
+		decl = d.next;
+	};
+
+	// The backends fill these tables themselves and reject a name that is
+	// already in one
+	dict_clear(&g.types);
+	dict_clear(&g.vars);
+	dict_clear(&g.funcs);
+	dict_clear(&g.globals);
+	dict_clear(&g.aliases);
+	node_idx = saved_node_idx;
+};

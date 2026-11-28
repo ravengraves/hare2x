@@ -1,0 +1,56 @@
+// else if chains: exactly one branch runs. Every branch after the second
+// used to be dropped from the output (glsl_if stopped at the first
+// `else if`), so band() returned 0.0 for x >= 0.4 and tier() never changed
+// its value for x >= 0.5.
+use gl;
+
+#[varying] let v_color = gl::vec3 { ... };
+#[builtin] let gl_FragColor = gl::vec4 { ... };
+
+// Four conditions and a final else
+fn band(x: f32) f32 = {
+	let r: f32 = 0.0;
+	if (x < 0.2) {
+		r = 0.125;
+	} else if (x < 0.4) {
+		r = 0.25;
+	} else if (x < 0.6) {
+		r = 0.375;
+	} else if (x < 0.8) {
+		r = 0.5;
+	} else {
+		r = 0.625;
+	};
+	return r;
+};
+
+// Three conditions, no final else
+fn tier(x: f32) f32 = {
+	let t: f32 = 1.0;
+	if (x < 0.25) {
+		t = 0.75;
+	} else if (x < 0.5) {
+		t = 0.5;
+	} else if (x < 0.75) {
+		t = 0.25;
+	};
+	return t;
+};
+
+export fn main() void = {
+	let b = band(v_color.x);
+	let t = tier(v_color.x);
+	// One else if, as before
+	let g: f32 = 0.0;
+	if (v_color.y < 0.5) {
+		g = t;
+	} else if (v_color.y < 2.0) {
+		g = 1.0 - t;
+	};
+	gl_FragColor = gl::vec4 {
+		x = b,
+		y = g,
+		z = v_color.z,
+		w = 1.0,
+	};
+};

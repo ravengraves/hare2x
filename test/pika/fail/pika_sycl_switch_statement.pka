@@ -1,0 +1,13 @@
+-T sycl
+// EXPECT: 7:10: error: switch statements are not supported in SYCL
+// A statement the SYCL backend cannot generate is an error at the statement.
+// It used to become a comment in the output, with exit code 0. Lines are
+// counted from the one after the -T directive.
+fn pick(u: u32) i64 = {
+	let v: i64 = 0i64;
+	switch (u) {
+	case 1u32 => v = 10i64;
+	case => v = 30i64;
+	};
+	return v;
+};

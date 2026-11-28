@@ -1,0 +1,7 @@
+// EXPECT: 5:14: error: integer literal 0xffi8 does not fit in i8 (range -128 to 127)
+// The base of the literal makes no difference: 0xff is 255.
+
+export fn main() void = {
+	let x: i8 = 0xffi8;
+	assert(x == -1i8);
+};

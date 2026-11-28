@@ -52,8 +52,43 @@ function runTest(name, stage, filePath) {
 	}
 }
 
+// The output keeps every branch of an else-if chain. pika2c exits 0 whether
+// or not it does, so the output is inspected: the number of `else if` and
+// final `else` branches, and the statement of each branch.
+function runChainTest(name, stage, filePath, elseIfs, elses, needles) {
+	process.stdout.write(`Testing ${name}... `);
+	const source = fs.readFileSync(filePath, "utf8");
+	const result = compileStage(stage, source);
+	if (result.status !== 0) {
+		fail += 1;
+		console.log("FAIL (transpile)");
+		if (result.stderr) {
+			process.stdout.write(result.stderr);
+		}
+		return;
+	}
+	const out = result.stdout;
+	const gotElseIfs = (out.match(/\belse if \(/g) || []).length;
+	const gotElses = (out.match(/\belse\s*\{/g) || []).length;
+	const missing = needles.filter((needle) => !out.includes(needle));
+	if (gotElseIfs === elseIfs && gotElses === elses && missing.length === 0) {
+		console.log("PASS");
+		return;
+	}
+	fail += 1;
+	console.log(`FAIL (else if: ${gotElseIfs} of ${elseIfs}, else: ${gotElses} of ${elses}` +
+		`${missing.length ? ", missing: " + missing.join(" | ") : ""})`);
+}
+
 runTest("demo_vertex", "vertex", vertPath);
 runTest("demo_fragment", "fragment", fragPath);
+runChainTest("else_if_vertex", "vertex",
+	path.join(root, "test", "glsl", "005_else_if_vertex.pka"), 2, 1,
+	["s = (-0.1);", "s = (-0.05);", "s = 0.05;", "s = 0.1;"]);
+runChainTest("else_if_fragment", "fragment",
+	path.join(root, "test", "glsl", "005_else_if_fragment.pka"), 6, 1,
+	["r = 0.125;", "r = 0.25;", "r = 0.375;", "r = 0.5;", "r = 0.625;",
+		"t = 0.75;", "t = 0.5;", "t = 0.25;", "g = t;", "g = (1.0 - t);"]);
 process.stdout.write("Testing demo_template... ");
 const template = fs.readFileSync(demoTemplatePath, "utf8");
 if (template.includes("<GLSL_VERTEX_DEMO>") &&
@@ -65,7 +100,7 @@ if (template.includes("<GLSL_VERTEX_DEMO>") &&
 	console.log("FAIL");
 }
 
-const total = 3;
+const total = 5;
 console.log("");
 console.log(`Summary: Failed: ${fail} Total: ${total}`);
 process.exit(fail === 0 ? 0 : 1);

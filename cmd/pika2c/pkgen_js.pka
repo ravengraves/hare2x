@@ -1,7 +1,7 @@
 // pkgen_js.pka - Pika JavaScript generation (AST -> JS)
 
 fn js_emit_int(g: *codegen, n: *tnode) void = {
-	e_i(&g.em, n.ival);
+	e_int_lit_dec(&g.em, n, g.t.src);
 };
 
 fn js_emit_float(g: *codegen, n: *tnode) void = {
@@ -172,50 +172,31 @@ fn js_emit_addr(g: *codegen, expr: *tnode) void = {
 		return;
 	};
 	if (k == N_IDX) {
+		// The address of an element. What is indexed is an array, a slice,
+		// or a pointer to either, and a pointer does not always refer to the
+		// array itself: one made from the address of an element, such as
+		// `(&a[0]): *[*]T`, refers to that element and carries the array as
+		// its base. The inline form this used to emit,
+		//
+		//   _pkPtr(id, () => _pkPtrGet(__b)[__i], ..., _pkPtrGet(__b), __i)
+		//
+		// took what the pointer refers to for the array. For
+		// `&d.entries[i]` with entries: *[*]T it read property i of the
+		// first entry and gave a pointer to undefined. An element of a slice
+		// came out as a property of the slice object.
 		let arr_idx: *tnode = t_first_nn(expr);
 		let idx_idx: *tnode = t_next_nn(arr_idx);
 		let depth_idx = js_expr_ptr_depth(g, arr_idx);
-		let tmp_idx = js_tmp_next(g);
-		ef1_i(&g.em, "(() => { const __b%", tmp_idx);
-		js_emit_assign_expr(g, arr_idx);
-		ef1_i(&g.em, "; const __i%", tmp_idx);
-		js_emit_assign_expr(g, idx_idx);
-		emit_s(&g.em, "; return _pkPtr(_pkPtrIdx(");
-		js_emit_ptr_id_for_tmp(g, arr_idx, tmp_idx, depth_idx);
-		ef1_i(&g.em, ", __i%", tmp_idx);
-		emit_s(&g.em, "), () => ");
 		if (depth_idx > 0) {
-			let i_idx0: i64 = 0;
-			for (i_idx0 < depth_idx) { emit_s(&g.em, "_pkPtrGet("); i_idx0 += 1; };
-			ef1_i(&g.em, "__b%", tmp_idx);
-			i_idx0 = 0;
-			for (i_idx0 < depth_idx) { e_c(&g.em, ')'); i_idx0 += 1; };
+			emit_s(&g.em, "_pkPtrIndexRef(");
+			js_emit_ptr_index_base(g, arr_idx, depth_idx);
 		} else {
-			ef1_i(&g.em, "__b%", tmp_idx);
+			emit_s(&g.em, "_pkIdxRef(");
+			js_expr(g, arr_idx);
 		};
-		ef1_i(&g.em, "[__i%]", tmp_idx);
-		emit_s(&g.em, ", (v) => { ");
-		if (depth_idx > 0) {
-			let i_idx1: i64 = 0;
-			for (i_idx1 < depth_idx) { emit_s(&g.em, "_pkPtrGet("); i_idx1 += 1; };
-			ef1_i(&g.em, "__b%", tmp_idx);
-			i_idx1 = 0;
-			for (i_idx1 < depth_idx) { e_c(&g.em, ')'); i_idx1 += 1; };
-		} else {
-			ef1_i(&g.em, "__b%", tmp_idx);
-		};
-		ef1_i(&g.em, "[__i%] = v; }, ", tmp_idx);
-		if (depth_idx > 0) {
-			let i_idx2: i64 = 0;
-			for (i_idx2 < depth_idx) { emit_s(&g.em, "_pkPtrGet("); i_idx2 += 1; };
-			ef1_i(&g.em, "__b%", tmp_idx);
-			i_idx2 = 0;
-			for (i_idx2 < depth_idx) { e_c(&g.em, ')'); i_idx2 += 1; };
-		} else {
-			ef1_i(&g.em, "__b%", tmp_idx);
-		};
-		ef1_i(&g.em, ", __i%", tmp_idx);
-		emit_s(&g.em, "); })()");
+		emit_s(&g.em, ", ");
+		js_expr(g, idx_idx);
+		e_paren_close(&g.em);
 		return;
 	};
 	if (k == N_FLD) {
@@ -355,11 +336,28 @@ fn js_emit_un(g: *codegen, n: *tnode) void = {
 		e_paren_close(&g.em);
 		return;
 	};
+	if (op == TK_MINUS && int_lit_is_i64_min_magnitude(t_first_nn(n), g.t.src)) {
+		// -2^63: the literal alone is emitted as its i64 bit pattern, which
+		// is this value already, and negating it would give +2^63
+		emit_s(&g.em, "(-9223372036854775808)");
+		return;
+	};
 	if (op == TK_MINUS) { e_c(&g.em, '-'); }
 	else if (op == TK_BANG) { e_c(&g.em, '!'); }
 	else if (op == TK_TILDE) { e_c(&g.em, '~'); }
 	else { err_bref(n.ref, g.t.src, g.t.src_len, "gen_js: unsupported unary operator"); };
-	js_expr(g, t_first_nn(n));
+	// The operator is emitted as a bare prefix, and a cast emits nothing of
+	// its own. A negated operand that itself begins with a minus sign must
+	// keep its parentheses: `-(-a)` came out as `--a`, a decrement.
+	let inner: *tnode = t_first_nn(n);
+	let first: *tnode = inner;
+	for (first.kind == N_CAST) { first = t_first_nn(first); };
+	let wrap = op == TK_MINUS &&
+		((first.kind == N_UN && first.ival == TK_MINUS: i64) ||
+		(first.kind == N_INT && first.ival < 0));
+	if (wrap) { e_c(&g.em, '('); };
+	js_expr(g, inner);
+	if (wrap) { e_c(&g.em, ')'); };
 };
 
 fn js_call_fn_node(g: *codegen, callee: *tnode) nullable *tnode = {
@@ -592,7 +590,7 @@ fn js_emit_zero_array(g: *codegen, arr_ty: *tnode) void = {
 			"array missing element type");
 	};
 	let size_val: i64 = 0;
-	if (!arr_size_literal(arr_ty, g.t.src, &size_val)) {
+	if (!arr_size_literal(arr_ty, &size_val)) {
 		err_bref(arr_ty.ref, g.t.src, g.t.src_len,
 			"array size must be constant for zero initialization");
 	};
@@ -729,7 +727,7 @@ fn js_emit_static_decls(g: *codegen, fn_node: *tnode) void = {
 				emit_s(&g.em, "let ");
 				js_emit_static_name(g, node.ref);
 				e_assign(&g.em);
-				let varr = analyze_variadic_array(ty_opt, init, g.t.src);
+				let varr = analyze_variadic_array(ty_opt, init);
 				if (varr.is_variadic && varr.size_is_literal) {
 					js_arr_lit_fill(g, unwrap(varr.arr_lit), varr.size_literal, varr.elem_count, varr.arr_type);
 				} else if (varr.is_variadic) {
@@ -1147,7 +1145,7 @@ fn js_emit_static_add(g: *codegen, name: bref, ty: *tnode, is_static: bool) void
 	};
 	if (ty.kind == N_T_ARR) {
 		let arr_len: i64 = 0;
-		if (!arr_size_literal(ty, g.t.src, &arr_len)) { return; };
+		if (!arr_size_literal(ty, &arr_len)) { return; };
 		let elem_opt = t_first(ty);
 		if (elem_opt == null) { return; };
 		let elem_ty: *tnode = unwrap(elem_opt);
@@ -1189,7 +1187,7 @@ fn js_type_size(g: *codegen, ty: *tnode) i64 = {
 	let total: i64 = 1;
 	for (ty.kind == N_T_ARR) {
 		let arr_len: i64 = 0;
-		if (!arr_size_literal(ty, g.t.src, &arr_len)) {
+		if (!arr_size_literal(ty, &arr_len)) {
 			err_bref(ty.ref, g.t.src, g.t.src_len,
 				"gen_js: size() requires literal array size");
 			return 0;
@@ -1231,14 +1229,32 @@ fn js_emit_size(g: *codegen, n: *tnode) void = {
 	e_i(&g.em, size_val);
 };
 
+// A match, if or switch used as an expression is emitted as an arrow
+// function that is called on the spot: `(() => { let __r; ...; return __r; })()`.
+// A `return` statement in one of its arms has to leave the Pika function,
+// not the arrow function. Emitted as a JS return it did the latter:
+//
+//   let t: *tnode = match (get_expr_type(g, arr)) {
+//   case let ty: *tnode => yield ty;
+//   case null => return null;
+//   };
+//
+// went on with t == null. Inside these arrow functions a return throws its
+// value (_pkReturn), and js_fn makes the function catch and return it.
+let js_expr_fn_depth: i64 = 0;
+let js_fn_throws_return: bool = false;
+
 fn js_match_expr(g: *codegen, n: *tnode) void = {
 	emit_s(&g.em, "(() => { let __r; ");
+	js_expr_fn_depth += 1;
 	js_match(g, n);
+	js_expr_fn_depth -= 1;
 	emit_s(&g.em, "return __r; })()");
 };
 
 fn js_if_expr(g: *codegen, n: *tnode) void = {
 	emit_s(&g.em, "(() => { let __r; ");
+	js_expr_fn_depth += 1;
 	let if_cur: *tnode = n;
 	for (true) {
 		let if_cond: *tnode = t_first_nn(if_cur);
@@ -1260,12 +1276,14 @@ fn js_if_expr(g: *codegen, n: *tnode) void = {
 		case null => break;
 		};
 	};
+	js_expr_fn_depth -= 1;
 	e_nl(&g.em);
 	emit_s(&g.em, "return __r; })()");
 };
 
 fn js_switch_expr(g: *codegen, n: *tnode) void = {
 	emit_s(&g.em, "(() => { let __r; ");
+	js_expr_fn_depth += 1;
 	let switch_val: *tnode = t_first_nn(n);
 	let case_total = case_value_total(n);
 	let has_default = case_has_default(n);
@@ -1298,6 +1316,7 @@ fn js_switch_expr(g: *codegen, n: *tnode) void = {
 		e_dedent(&g.em);
 		switch_case_node = switch_case.next;
 	};
+	js_expr_fn_depth -= 1;
 	e_block_end(&g.em);
 	e_nl(&g.em);
 	emit_s(&g.em, "return __r; })()");
@@ -1375,7 +1394,10 @@ fn js_match(g: *codegen, n: *tnode) void = {
 					err_bref(bind.ref, g.t.src, g.t.src_len,
 						"match binding shadows global/function name");
 				};
-				emit_s(&g.em, "const ");
+				// `let`: the binding of a case is a variable, and can be
+				// assigned to. As a const, `case let ty: *tnode => ...
+				// ty = unwrap(resolved);` threw a TypeError.
+				emit_s(&g.em, "let ");
 				js_emit_name(g, bind.ref);
 				js_emit_assign_expr(g, val);
 				emit_s(&g.em, ".val");
@@ -1460,7 +1482,8 @@ fn js_match_nullable(g: *codegen, n: *tnode, val: *tnode) void = {
 					"match binding shadows global/function name");
 			};
 			let bind_type: *tnode = t_first_nn(binding);
-			emit_s(&g.em, "const ");
+			// `let`, not const: see the binding of a tagged case
+			emit_s(&g.em, "let ");
 			js_emit_name(g, binding.ref);
 			e_assign(&g.em);
 			if (use_temp) {
@@ -1637,7 +1660,7 @@ fn js_expr_expected(g: *codegen, n: *tnode, expected: nullable *tnode) void = {
 		case let resolved: *tnode => exp_ty = resolved;
 		case null => void;
 		};
-		let varr = analyze_variadic_array(exp_ty, n, g.t.src);
+		let varr = analyze_variadic_array(exp_ty, n);
 		if (varr.is_variadic && varr.size_is_literal) {
 			js_arr_lit_fill(g, unwrap(varr.arr_lit), varr.size_literal, varr.elem_count, varr.arr_type);
 			return;
@@ -1674,7 +1697,7 @@ fn js_stmt(g: *codegen, n: *tnode) void = {
 		let has_type = let_child != null && is_type_kind(unwrap(let_child).kind);
 		let ty_opt: nullable *tnode = null;
 		if (has_type) { ty_opt = let_child; };
-		let varr = analyze_variadic_array(ty_opt, let_init, g.t.src);
+		let varr = analyze_variadic_array(ty_opt, let_init);
 		if (varr.is_variadic && varr.size_is_literal && varr.size_literal < varr.elem_count: i64) {
 			err_bref(n.ref, g.t.src, g.t.src_len,
 				"array literal has more elements than size");
@@ -1714,19 +1737,27 @@ fn js_stmt(g: *codegen, n: *tnode) void = {
 	};
 	if (k == N_RET) {
 		let ret_val = t_first(n);
+		// Inside an expression's arrow function: see js_match_expr
+		let ret_thrown = js_expr_fn_depth > 0;
+		if (ret_thrown) {
+			js_fn_throws_return = true;
+			emit_s(&g.em, "throw new _pkReturn(");
+		};
 		if (ret_val != null) {
-			emit_s(&g.em, "return ");
+			if (!ret_thrown) { emit_s(&g.em, "return "); };
 			if (g.cur_ret_type != null &&
 				js_emit_tagged_wrap(g, unwrap(g.cur_ret_type), unwrap(ret_val))) {
 				void;
 			} else {
 				js_expr_expected(g, unwrap(ret_val), g.cur_ret_type);
 			};
-			e_stmt_end(&g.em);
+		} else if (ret_thrown) {
+			emit_s(&g.em, "undefined");
 		} else {
 			emit_s(&g.em, "return");
-			e_stmt_end(&g.em);
 		};
+		if (ret_thrown) { e_paren_close(&g.em); };
+		e_stmt_end(&g.em);
 		return;
 	};
 	if (k == N_IF) {
@@ -2093,6 +2124,26 @@ fn js_fn_name(g: *codegen, n: *tnode) void = {
 
 fn js_fn(g: *codegen, n: *tnode) void = {
 	if ((n.flags & F_EXTERN) != 0) { return; };
+	// A function with a return inside an expression (js_match_expr) has to
+	// catch the value that return throws. Whether it has one is known when
+	// its body has been emitted; it is then emitted again with the catch.
+	let start_len = g.em.buf.length;
+	let start_indent = g.em.indent;
+	let start_at_line_start = g.em.at_line_start;
+	let start_match_tmp = g.match_tmp;
+	js_expr_fn_depth = 0;
+	js_fn_throws_return = false;
+	js_fn_emit(g, n, false);
+	if (js_fn_throws_return) {
+		g.em.buf.length = start_len;
+		g.em.indent = start_indent;
+		g.em.at_line_start = start_at_line_start;
+		g.match_tmp = start_match_tmp;
+		js_fn_emit(g, n, true);
+	};
+};
+
+fn js_fn_emit(g: *codegen, n: *tnode, catch_return: bool) void = {
 	g.cur_fn = n.ref;
 	vars_clear(g);
 	dict_clear(&g.static_vars);
@@ -2108,7 +2159,11 @@ fn js_fn(g: *codegen, n: *tnode) void = {
 		err_bref(n.ref, g.t.src, g.t.src_len,
 			"function with return type must return a value");
 	};
+	if (catch_return) { emit_s(&g.em, "{ try "); };
 	js_block(g, body);
+	if (catch_return) {
+		emit_s(&g.em, " catch (__e) { if (__e instanceof _pkReturn) return __e.value; throw __e; } }");
+	};
 	e_nl(&g.em);
 	e_nl(&g.em);
 };
@@ -2125,7 +2180,7 @@ fn js_def(g: *codegen, n: *tnode) void = {
 		track_ty = child;
 		child = t_next_nn(child);
 	};
-	let varr = analyze_variadic_array(ty_opt, child, g.t.src);
+	let varr = analyze_variadic_array(ty_opt, child);
 	if (varr.is_variadic && varr.size_is_literal) {
 		js_arr_lit_fill(g, unwrap(varr.arr_lit), varr.size_literal, varr.elem_count, varr.arr_type);
 	} else if (varr.is_variadic) {
@@ -2161,7 +2216,7 @@ fn js_global(g: *codegen, n: *tnode) void = {
 		track_ty = child;
 		init = t_next_nn(unwrap(child));
 	};
-	let varr = analyze_variadic_array(ty_opt, init, g.t.src);
+	let varr = analyze_variadic_array(ty_opt, init);
 	if (varr.is_variadic && varr.size_is_literal) {
 		js_arr_lit_fill(g, unwrap(varr.arr_lit), varr.size_literal, varr.elem_count, varr.arr_type);
 	} else if (varr.is_variadic) {

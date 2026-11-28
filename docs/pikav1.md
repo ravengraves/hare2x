@@ -46,7 +46,7 @@
   ├──────────────────────────────────┼────────┼─────────────────────────────┤
   | Structs struct { ... }           | ✅     | Data structures             |
   ├──────────────────────────────────┼────────┼─────────────────────────────┤
-  | Unions union { ... }             | ✅     | Memory reinterpretation     |
+  | Unions union { ... }             | ❌     | Use tagged unions           |
   ├──────────────────────────────────┼────────┼─────────────────────────────┤
   | Tagged unions (T1 | T2)          | ✅     | Safe variants               |
   ├──────────────────────────────────┼────────┼─────────────────────────────┤
@@ -233,7 +233,7 @@
   ├──────────────────────────────┼────────┼─────────────────────┤
   | Index arr[i]                 | ✅     | Bounds-checked      |
   ├──────────────────────────────┼────────┼─────────────────────┤
-  | Slice arr[a..b]              | ✅     | Create view         |
+  | Slice arr[a..b]              | ✅     | View; a <= b <= len |
   ├──────────────────────────────┼────────┼─────────────────────┤
   | Slice from start arr[..b]    | ✅     | arr[0..b]           |
   ├──────────────────────────────┼────────┼─────────────────────┤
@@ -349,7 +349,7 @@
   ├─────────────────────────┼──────────┼──────────┤
   | Primitive Types         | 8        | 4        |
   ├─────────────────────────┼──────────┼──────────┤
-  | Composite Types         | 10       | 2        |
+  | Composite Types         | 9        | 3        |
   ├─────────────────────────┼──────────┼──────────┤
   | Pointer Types           | 2        | 1        |
   ├─────────────────────────┼──────────┼──────────┤
@@ -383,14 +383,14 @@
   ├─────────────────────────┼──────────┼──────────┤
   | Modules                 | 1        | 3        |
   ├─────────────────────────┼──────────┼──────────┤
-  | Total                   | 100      | 37       |
+  | Total                   | 99       | 38       |
   └─────────────────────────┴──────────┴──────────┘
   ---
   Quick Reference - What's In
 
   Types:      int uint i8-i64 u8-u64 f32 f64 bool size uintptr void
               [N]T [_]T []T *[*]T *T nullable *T
-              struct union (T|U) enum
+              struct (T|U) enum
 
   Decls:      fn export type def let const static let
 
@@ -416,7 +416,7 @@
 
   (these should emit an error on failure.)
 
-  Types:      rune char never !T (T,U) *fn()T
+  Types:      rune char never !T (T,U) *fn()T union
 
   Features:   recursion, default params, variadic, defer, for-each
               labeled break/continue, alloc free append insert delete

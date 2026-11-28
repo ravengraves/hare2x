@@ -1,0 +1,8 @@
+// EXPECT: 6:14: error: integer literal -129 does not fit in i8 (range -128 to 127)
+// The minus sign is part of the value: -128 fits an i8, -129 does not.
+
+export fn main() void = {
+	let ok: i8 = -128;
+	let x: i8 = -129;
+	assert(ok < x);
+};

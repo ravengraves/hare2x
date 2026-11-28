@@ -1,0 +1,9 @@
+// EXPECT: 5:21: error: integer literal 2147483648i32 does not fit in i32 (range -2147483648 to 2147483647); for the minimum value write -2147483647i32 - 1i32
+// The literal is typed before the minus sign is applied, and 2147483648 is
+// not an i32. This used to be emitted as -((int32_t)2147483648).
+
+def I32_MIN: i32 = -2147483648i32;
+
+export fn main() void = {
+	assert(I32_MIN < 0i32);
+};

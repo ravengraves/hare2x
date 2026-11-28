@@ -1,0 +1,11 @@
+// EXPECT: 10:18: error: integer literal 257 does not fit in u8 (range 0 to 255)
+// An argument takes the type of the parameter
+
+fn scale(x: i32, shift: u8) i32 = {
+	return x << shift: i32;
+};
+
+export fn main() void = {
+	assert(scale(1, 1) == 2i32);
+	assert(scale(1, 257) == 2i32);
+};

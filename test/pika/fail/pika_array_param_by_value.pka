@@ -1,0 +1,12 @@
+// EXPECT: 5:8: error: array parameters are not supported: pass a pointer (*[N]T) or a slice ([]T)
+// Hare passes an array by value, which C cannot. The parameter was emitted
+// as one element (`int32_t a`), and the function did not compile where it
+// indexed it.
+fn sum(a: [4]i32) i32 = {
+	return a[0] + a[3];
+};
+
+export fn main() void = {
+	let a: [4]i32 = [1, 2, 3, 4];
+	assert(sum(a) == 5);
+};

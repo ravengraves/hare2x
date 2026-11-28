@@ -1,0 +1,37 @@
+// cast_comparison.pka - the operand of a cast is the whole comparison,
+// not the comparison's first operand
+
+fn sign_bit(x: i64, bit: u64) u64 = {
+	return (x >= 0i64): u64 << bit;
+};
+
+fn below_plus_one(a: i64, b: i64) i32 = {
+	return (a < b): i32 + 1i32;
+};
+
+fn differ_scaled(a: i64, b: i64) u32 = {
+	return (a != b): u32 * 10u32;
+};
+
+fn both(a: i64, b: i64) i32 = {
+	return (a > 0i64 && b > 0i64): i32 + (a == b): i32;
+};
+
+export fn main() void = {
+	// A cast applied to x instead: (u64)x >= 0 holds for every x
+	assert(sign_bit(-5i64, 3u64) == 0u64);
+	assert(sign_bit(5i64, 3u64) == 8u64);
+	assert(sign_bit(0i64, 0u64) == 1u64);
+
+	// 4294967301 truncates to 5 when the cast lands on a
+	assert(below_plus_one(4294967301i64, 7i64) == 1i32);
+	assert(below_plus_one(3i64, 7i64) == 2i32);
+
+	// 4294967296 truncates to 0
+	assert(differ_scaled(4294967296i64, 0i64) == 10u32);
+	assert(differ_scaled(7i64, 7i64) == 0u32);
+
+	assert(both(4294967296i64, 4294967296i64) == 2i32);
+	assert(both(4294967296i64, 1i64) == 1i32);
+	assert(both(-1i64, -1i64) == 1i32);
+};
